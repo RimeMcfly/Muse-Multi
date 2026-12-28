@@ -14,7 +14,7 @@ The installer is not code-signed yet, so Windows SmartScreen may ask for confirm
 
 ## Use
 
-- Click **登录 / Log in** to open the current account's sign-in page.
+- The window frame and account rail follow the appearance chosen in Muse settings.
 - Account avatars are stacked on the left. Click one to switch accounts.
 - Every account has its own persistent session, so accounts stay signed in at the same time.
 - Click **+** to add an account.
@@ -54,7 +54,7 @@ npm run dist:win
 
 ## 使用
 
-- 点左侧的 **登录**，打开当前账号的登录页。
+- 软件边框和左侧账号栏会跟随 Muse 设置里的深色/浅色外观。
 - 左侧竖排账号头像，点头像切换账号。
 - 每个账号独立保存登录状态，可以同时登录多个 Muse 账号。
 - 点 **+** 添加账号。
