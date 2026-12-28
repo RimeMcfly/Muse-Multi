@@ -1349,6 +1349,16 @@ async function runSmokeTest() {
       && alphaAt(Math.floor(width / 2), 4) === 0;
   }
 
+  let iconUnifiedOk = false;
+  try {
+    const iconDir = app.isPackaged
+      ? path.join(process.resourcesPath, 'icons')
+      : path.join(__dirname, '..', 'build');
+    const lightIcon = fs.readFileSync(path.join(iconDir, 'icon-light.png'));
+    const darkIcon = fs.readFileSync(path.join(iconDir, 'icon-dark.png'));
+    iconUnifiedOk = lightIcon.equals(darkIcon);
+  } catch {}
+
   const exeDir = path.dirname(process.execPath);
   const tileManifestPath = path.join(exeDir, 'MuseMultiAccountDesktop.VisualElementsManifest.xml');
   const tileManifestOk = !app.isPackaged || (
@@ -1365,7 +1375,8 @@ async function runSmokeTest() {
       mainWindow && mainWindow.isVisible() && shellView && accountView
       && iconLoaded && iconTransparent && tileManifestOk
       && modalCancelOk && modalSaveOk && accountSwitchOk && loginFocusOk
-      && frameThemeOk && loginButtonAbsent && avatarOk && micPermissionOk && accountPageOk
+      && frameThemeOk && loginButtonAbsent && avatarOk && micPermissionOk
+      && iconUnifiedOk && accountPageOk
     ),
     visible: Boolean(mainWindow?.isVisible()),
     darkMode: nativeTheme.shouldUseDarkColors,
@@ -1387,6 +1398,7 @@ async function runSmokeTest() {
     avatarOk,
     micPermissionOk,
     micPermissionState,
+    iconUnifiedOk,
     title: mainWindow?.getTitle() || null,
     bounds: mainWindow?.getBounds() || null,
     shellUrl: shellView?.webContents.getURL() || null,
