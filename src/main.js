@@ -1,0 +1,747 @@
+const {
+  app,
+  BrowserWindow,
+  WebContentsView,
+  Menu,
+  clipboard,
+  dialog,
+  globalShortcut,
+  ipcMain,
+  nativeImage,
+  session,
+  shell,
+} = require('electron');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const { ServiceClient } = require('./service-client');
+const {
+  getTailscaleStatus,
+  enableTailscaleServe,
+  enableTailscaleServeAsAdmin,
+} = require('./tailscale');
+
+const MUSE_URL = 'https://muse.ai';
+const RAIL_WIDTH = 76;
+const PANEL_WIDTH = 320;
+const AUTH_HOSTS = new Set([
+  'accounts.google.com',
+  'login.microsoftonline.com',
+  'appleid.apple.com',
+  'auth.openai.com',
+]);
+
+let mainWindow = null;
+let shellView = null;
+let service = null;
+let accounts = [];
+let activeAccountId = null;
+let panelOpen = false;
+let modalOpen = false;
+let logs = [];
+let tailscaleState = {
+  installed: false,
+  connected: false,
+  serveEnabled: false,
+  url: null,
+  message: '尚未检查',
+};
+const accountViews = new Map();
+const configuredSessions = new Set();
+const avatarTimers = new Map();
+
+app.setName('Rime Desktop Link');
+if (!app.requestSingleInstanceLock()) app.quit();
+
+function accountsPath() {
+  return path.join(app.getPath('userData'), 'accounts.json');
+}
+
+function log(message) {
+  const line = `[${new Date().toLocaleTimeString('zh-CN', { hour12: false })}] ${message}`;
+  logs.push(line);
+  if (logs.length > 300) logs = logs.slice(-300);
+  sendState();
+}
+
+function publicState() {
+  return {
+    accounts: accounts.map(({ id, name, avatarDataUrl, avatarMode }) => ({
+      id,
+      name,
+      avatarDataUrl: avatarDataUrl || null,
+      avatarMode,
+    })),
+    activeAccountId,
+    panelOpen,
+    service: service?.status || {
+      running: false,
+      port: 8765,
+      allowControl: false,
+      confirmEachAction: false,
+      emergencyStopped: false,
+      sidecarRunning: false,
+    },
+    tailscale: tailscaleState,
+    logs,
+  };
+}
+
+function sendState() {
+  if (shellView && !shellView.webContents.isDestroyed()) {
+    shellView.webContents.send('app:state', publicState());
+  }
+}
+
+function loadAccounts() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(accountsPath(), 'utf8'));
+    if (Array.isArray(parsed.accounts)) {
+      accounts = parsed.accounts
+        .filter((item) => item && typeof item.id === 'string')
+        .map((item) => ({
+          id: item.id,
+          name: String(item.name || 'Muse 账号').slice(0, 40),
+          avatarDataUrl: typeof item.avatarDataUrl === 'string' ? item.avatarDataUrl : null,
+          avatarMode: item.avatarMode === 'manual' ? 'manual' : 'auto',
+          createdAt: item.createdAt || new Date().toISOString(),
+          lastUsedAt: item.lastUsedAt || null,
+        }));
+      activeAccountId = parsed.activeAccountId;
+    }
+  } catch {
+    accounts = [];
+  }
+  if (!accounts.length) {
+    accounts = [newAccount('账号 1')];
+  }
+  if (!accounts.some((item) => item.id === activeAccountId)) {
+    activeAccountId = accounts[0].id;
+  }
+  saveAccounts();
+}
+
+function newAccount(name) {
+  return {
+    id: crypto.randomUUID(),
+    name,
+    avatarDataUrl: null,
+    avatarMode: 'auto',
+    createdAt: new Date().toISOString(),
+    lastUsedAt: null,
+  };
+}
+
+function saveAccounts() {
+  const file = accountsPath();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temp = `${file}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify({ version: 1, activeAccountId, accounts }, null, 2));
+  fs.renameSync(temp, file);
+}
+
+function partitionFor(id) {
+  return `persist:rime-account-${id}`;
+}
+
+function isMuseUrl(rawUrl) {
+  try {
+    const url = new URL(rawUrl);
+    return url.protocol === 'https:' && (url.hostname === 'muse.ai' || url.hostname.endsWith('.muse.ai'));
+  } catch {
+    return false;
+  }
+}
+
+function isAuthUrl(rawUrl) {
+  try {
+    const url = new URL(rawUrl);
+    return url.protocol === 'https:' && (
+      AUTH_HOSTS.has(url.hostname) ||
+      url.hostname.endsWith('.auth0.com') ||
+      url.hostname.endsWith('.okta.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function openExternal(rawUrl) {
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol === 'https:' || url.protocol === 'http:' || url.protocol === 'mailto:') {
+      shell.openExternal(url.toString());
+    }
+  } catch {
+    // Ignore malformed URLs from web content.
+  }
+}
+
+function configureSession(accountId) {
+  const partition = partitionFor(accountId);
+  if (configuredSessions.has(partition)) return session.fromPartition(partition);
+  const accountSession = session.fromPartition(partition);
+  configuredSessions.add(partition);
+
+  const allowed = (permission, requestingUrl, details = {}) => {
+    if (!isMuseUrl(requestingUrl)) return false;
+    if (permission === 'notifications' || permission === 'fullscreen') return true;
+    if (permission === 'clipboard-sanitized-write') return true;
+    if (permission === 'media') {
+      const types = details.mediaTypes || [];
+      return types.every((type) => type === 'audio' || type === 'video');
+    }
+    return false;
+  };
+  accountSession.setPermissionRequestHandler((_webContents, permission, callback, details) => {
+    callback(allowed(permission, details.requestingUrl || '', details));
+  });
+  accountSession.setPermissionCheckHandler((_webContents, permission, requestingOrigin, details) => {
+    return allowed(permission, requestingOrigin || details?.requestingUrl || '', details || {});
+  });
+  return accountSession;
+}
+
+function secureWebPreferences(accountId) {
+  return {
+    partition: partitionFor(accountId),
+    nodeIntegration: false,
+    contextIsolation: true,
+    sandbox: true,
+    webSecurity: true,
+    allowRunningInsecureContent: false,
+    backgroundThrottling: false,
+    spellcheck: true,
+  };
+}
+
+function attachAccountGuards(webContents, accountId) {
+  webContents.on('will-navigate', (event, url) => {
+    if (isMuseUrl(url)) return;
+    event.preventDefault();
+    openExternal(url);
+  });
+  webContents.on('will-attach-webview', (event) => event.preventDefault());
+  webContents.setWindowOpenHandler(({ url }) => {
+    if (isMuseUrl(url) || isAuthUrl(url)) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 980,
+          height: 760,
+          autoHideMenuBar: true,
+          webPreferences: secureWebPreferences(accountId),
+        },
+      };
+    }
+    openExternal(url);
+    return { action: 'deny' };
+  });
+  webContents.on('did-create-window', (child) => {
+    child.webContents.on('will-navigate', (event, url) => {
+      if (isMuseUrl(url) || isAuthUrl(url)) return;
+      try {
+        if (new URL(url).protocol === 'https:') return;
+      } catch { /* fall through */ }
+      event.preventDefault();
+      openExternal(url);
+    });
+    child.webContents.setWindowOpenHandler(({ url }) => {
+      if (isMuseUrl(url) || isAuthUrl(url)) {
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: {
+            width: 980,
+            height: 760,
+            autoHideMenuBar: true,
+            webPreferences: secureWebPreferences(accountId),
+          },
+        };
+      }
+      openExternal(url);
+      return { action: 'deny' };
+    });
+  });
+}
+
+function createAccountView(account) {
+  configureSession(account.id);
+  const view = new WebContentsView({ webPreferences: secureWebPreferences(account.id) });
+  view.setBackgroundColor('#ffffff');
+  attachAccountGuards(view.webContents, account.id);
+  const scheduleAvatar = () => scheduleAvatarCapture(account.id);
+  view.webContents.on('did-finish-load', scheduleAvatar);
+  view.webContents.on('did-navigate-in-page', scheduleAvatar);
+  view.webContents.on('did-navigate', scheduleAvatar);
+  view.webContents.loadURL(MUSE_URL);
+  accountViews.set(account.id, view);
+  mainWindow.contentView.addChildView(view);
+  return view;
+}
+
+function layout() {
+  if (!mainWindow || !shellView) return;
+  const [width, height] = mainWindow.getContentSize();
+  shellView.setBounds({ x: 0, y: 0, width, height });
+  const contentX = RAIL_WIDTH + (panelOpen ? PANEL_WIDTH : 0);
+  for (const [id, view] of accountViews) {
+    const visible = id === activeAccountId && !modalOpen;
+    view.setVisible(visible);
+    view.setBounds({
+      x: contentX,
+      y: 0,
+      width: Math.max(0, width - contentX),
+      height,
+    });
+  }
+}
+
+function switchAccount(id) {
+  if (!accounts.some((item) => item.id === id)) return false;
+  activeAccountId = id;
+  const account = accounts.find((item) => item.id === id);
+  account.lastUsedAt = new Date().toISOString();
+  saveAccounts();
+  layout();
+  accountViews.get(id)?.webContents.focus();
+  scheduleAvatarCapture(id);
+  sendState();
+  return true;
+}
+
+function scheduleAvatarCapture(id, delay = 1800) {
+  const account = accounts.find((item) => item.id === id);
+  if (!account || account.avatarMode !== 'auto' || id !== activeAccountId) return;
+  clearTimeout(avatarTimers.get(id));
+  avatarTimers.set(id, setTimeout(() => captureAvatar(id).catch(() => {}), delay));
+}
+
+async function captureAvatar(id) {
+  const account = accounts.find((item) => item.id === id);
+  const view = accountViews.get(id);
+  if (!account || !view || account.avatarMode !== 'auto' || id !== activeAccountId) return;
+  if (!isMuseUrl(view.webContents.getURL())) return;
+  const rect = await view.webContents.executeJavaScript(`(() => {
+    const words = [
+      ['avatar', 100], ['profile', 90], ['account', 65], ['user', 55], ['muse', 18]
+    ];
+    const candidates = [];
+    for (const img of document.images) {
+      const r = img.getBoundingClientRect();
+      const style = getComputedStyle(img);
+      if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) continue;
+      if (r.width < 20 || r.height < 20 || r.width > 96 || r.height > 96) continue;
+      const ratio = r.width / r.height;
+      if (ratio < 0.72 || ratio > 1.38) continue;
+      if (r.bottom < 0 || r.right < 0 || r.top > innerHeight || r.left > innerWidth) continue;
+      const text = [img.alt, img.title, img.getAttribute('aria-label'), img.className,
+        img.id, img.currentSrc, img.src, img.parentElement?.className,
+        img.parentElement?.getAttribute?.('aria-label')].join(' ').toLowerCase();
+      let score = 0;
+      for (const [word, value] of words) if (text.includes(word)) score += value;
+      if (Math.abs(r.width - r.height) < 3) score += 12;
+      if (r.left < 320 || r.top < 90 || r.bottom > innerHeight - 90) score += 8;
+      if (r.width >= 28 && r.width <= 64) score += 10;
+      candidates.push({ score, x: r.x, y: r.y, width: r.width, height: r.height });
+    }
+    candidates.sort((a, b) => b.score - a.score);
+    return candidates[0] && candidates[0].score >= 35 ? candidates[0] : null;
+  })()`, true);
+  if (!rect) return;
+  const image = await view.webContents.capturePage({
+    x: Math.max(0, Math.floor(rect.x)),
+    y: Math.max(0, Math.floor(rect.y)),
+    width: Math.max(1, Math.ceil(rect.width)),
+    height: Math.max(1, Math.ceil(rect.height)),
+  });
+  if (image.isEmpty()) return;
+  const dataUrl = image.resize({ width: 96, height: 96, quality: 'best' }).toDataURL();
+  if (account.avatarDataUrl !== dataUrl) {
+    account.avatarDataUrl = dataUrl;
+    saveAccounts();
+    sendState();
+  }
+}
+
+async function deleteAccount(id) {
+  if (accounts.length <= 1) {
+    await dialog.showMessageBox(mainWindow, {
+      type: 'info',
+      message: '至少保留一个账号。',
+      buttons: ['好'],
+    });
+    return false;
+  }
+  const account = accounts.find((item) => item.id === id);
+  if (!account) return false;
+  const result = await dialog.showMessageBox(mainWindow, {
+    type: 'warning',
+    title: '删除账号',
+    message: `删除“${account.name}”？`,
+    detail: '这个账号在本应用里的登录状态、Cookie 和缓存会被清除。',
+    buttons: ['取消', '删除'],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  if (result.response !== 1) return false;
+
+  const index = accounts.findIndex((item) => item.id === id);
+  const view = accountViews.get(id);
+  if (view) {
+    mainWindow.contentView.removeChildView(view);
+    view.webContents.close();
+    accountViews.delete(id);
+  }
+  accounts = accounts.filter((item) => item.id !== id);
+  if (activeAccountId === id) {
+    activeAccountId = accounts[Math.min(index, accounts.length - 1)].id;
+  }
+  saveAccounts();
+  const accountSession = session.fromPartition(partitionFor(id));
+  await Promise.allSettled([
+    accountSession.clearStorageData(),
+    accountSession.clearCache(),
+    accountSession.clearAuthCache(),
+  ]);
+  configuredSessions.delete(partitionFor(id));
+  layout();
+  sendState();
+  log(`已删除账号：${account.name}`);
+  return true;
+}
+
+async function chooseAvatar(id) {
+  const account = accounts.find((item) => item.id === id);
+  if (!account) return false;
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: '选择账号头像',
+    properties: ['openFile'],
+    filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp'] }],
+  });
+  if (result.canceled || !result.filePaths[0]) return false;
+  let image = nativeImage.createFromPath(result.filePaths[0]);
+  if (image.isEmpty()) return false;
+  const size = image.getSize();
+  const side = Math.min(size.width, size.height);
+  image = image.crop({
+    x: Math.floor((size.width - side) / 2),
+    y: Math.floor((size.height - side) / 2),
+    width: side,
+    height: side,
+  }).resize({ width: 128, height: 128, quality: 'best' });
+  account.avatarDataUrl = image.toDataURL();
+  account.avatarMode = 'manual';
+  saveAccounts();
+  sendState();
+  return true;
+}
+
+function showAccountMenu(id) {
+  const account = accounts.find((item) => item.id === id);
+  if (!account) return;
+  const menu = Menu.buildFromTemplate([
+    { label: account.name, enabled: false },
+    { type: 'separator' },
+    { label: '切换到此账号', click: () => switchAccount(id) },
+    {
+      label: '重命名',
+      click: () => shellView.webContents.send('account:rename-request', id),
+    },
+    { label: '选择本地头像', click: () => chooseAvatar(id) },
+    {
+      label: '恢复自动头像',
+      click: () => {
+        account.avatarMode = 'auto';
+        account.avatarDataUrl = null;
+        saveAccounts();
+        sendState();
+        scheduleAvatarCapture(id, 100);
+      },
+    },
+    { label: '重新加载', click: () => accountViews.get(id)?.webContents.reload() },
+    { type: 'separator' },
+    { label: '删除账号', enabled: accounts.length > 1, click: () => deleteAccount(id) },
+  ]);
+  menu.popup({ window: mainWindow });
+}
+
+function assertShellSender(event) {
+  if (!shellView || event.sender !== shellView.webContents) {
+    throw new Error('Invalid IPC sender');
+  }
+}
+
+async function refreshTailscale() {
+  tailscaleState = await getTailscaleStatus(service?.status.port || 8765);
+  sendState();
+  return tailscaleState;
+}
+
+function registerIpc() {
+  ipcMain.handle('app:get-state', (event) => {
+    assertShellSender(event);
+    return publicState();
+  });
+  ipcMain.handle('account:switch', (event, id) => {
+    assertShellSender(event);
+    return switchAccount(String(id));
+  });
+  ipcMain.handle('account:add', (event) => {
+    assertShellSender(event);
+    const account = newAccount(`账号 ${accounts.length + 1}`);
+    accounts.push(account);
+    createAccountView(account);
+    switchAccount(account.id);
+    log(`已添加账号：${account.name}`);
+    return { id: account.id, name: account.name };
+  });
+  ipcMain.handle('account:rename', (event, id, name) => {
+    assertShellSender(event);
+    const account = accounts.find((item) => item.id === id);
+    const clean = String(name || '').trim().slice(0, 40);
+    if (!account || !clean) return false;
+    account.name = clean;
+    saveAccounts();
+    sendState();
+    return true;
+  });
+  ipcMain.handle('account:delete', async (event, id) => {
+    assertShellSender(event);
+    return deleteAccount(String(id));
+  });
+  ipcMain.handle('account:reload', (event, id) => {
+    assertShellSender(event);
+    accountViews.get(String(id))?.webContents.reload();
+    return true;
+  });
+  ipcMain.handle('account:choose-avatar', async (event, id) => {
+    assertShellSender(event);
+    return chooseAvatar(String(id));
+  });
+  ipcMain.handle('account:restore-auto-avatar', (event, id) => {
+    assertShellSender(event);
+    const account = accounts.find((item) => item.id === id);
+    if (!account) return false;
+    account.avatarMode = 'auto';
+    account.avatarDataUrl = null;
+    saveAccounts();
+    sendState();
+    scheduleAvatarCapture(account.id, 100);
+    return true;
+  });
+  ipcMain.handle('account:show-menu', (event, id) => {
+    assertShellSender(event);
+    showAccountMenu(String(id));
+    return true;
+  });
+  ipcMain.handle('panel:set-open', (event, open) => {
+    assertShellSender(event);
+    panelOpen = Boolean(open);
+    layout();
+    sendState();
+    if (panelOpen) refreshTailscale().catch(() => {});
+    return panelOpen;
+  });
+  ipcMain.handle('modal:set-open', (event, open) => {
+    assertShellSender(event);
+    modalOpen = Boolean(open);
+    layout();
+    return modalOpen;
+  });
+
+  const serviceCall = (command, params) => async (event, value) => {
+    assertShellSender(event);
+    try {
+      const result = await service.command(command, params ? params(value) : {});
+      sendState();
+      return { ok: true, status: service.status, result: result?.status ? undefined : result };
+    } catch (error) {
+      log(error.message);
+      sendState();
+      return { ok: false, error: error.message, status: service.status };
+    }
+  };
+  ipcMain.handle('service:start', serviceCall('start'));
+  ipcMain.handle('service:stop', serviceCall('stop'));
+  ipcMain.handle('service:set-allow-control', serviceCall('set_allow_control', (value) => ({ value: Boolean(value) })));
+  ipcMain.handle('service:set-confirm', serviceCall('set_confirm', (value) => ({ value: Boolean(value) })));
+  ipcMain.handle('service:copy-token', async (event) => {
+    assertShellSender(event);
+    try {
+      const result = await service.command('copy_token');
+      if (!result.token) throw new Error('Desktop service did not return a token');
+      clipboard.writeText(result.token);
+      log('连接令牌已复制到剪贴板。');
+      return { ok: true };
+    } catch (error) {
+      log(error.message);
+      return { ok: false, error: error.message };
+    }
+  });
+  ipcMain.handle('service:rotate-token', async (event) => {
+    assertShellSender(event);
+    const confirm = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: '换新令牌',
+      message: '旧令牌会立即失效。',
+      detail: 'Muse 需要用新令牌重新连接。继续吗？',
+      buttons: ['取消', '换新令牌'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (confirm.response !== 1) return { ok: false, canceled: true };
+    try {
+      await service.command('rotate_token');
+      log('连接令牌已更换。');
+      sendState();
+      return { ok: true };
+    } catch (error) {
+      log(error.message);
+      return { ok: false, error: error.message };
+    }
+  });
+  ipcMain.handle('tailscale:status', async (event) => {
+    assertShellSender(event);
+    return refreshTailscale();
+  });
+  ipcMain.handle('tailscale:enable', async (event) => {
+    assertShellSender(event);
+    const port = service?.status.port || 8765;
+    let result = await enableTailscaleServe(port);
+    if (!result.ok && result.approvalUrl) {
+      shell.openExternal(result.approvalUrl);
+      log('已打开 Tailscale HTTPS 批准页面。批准后请再次点击“启用 Serve”。');
+    } else if (!result.ok && result.needsAdmin) {
+      const confirm = await dialog.showMessageBox(mainWindow, {
+        type: 'info',
+        title: '需要管理员权限',
+        message: 'Tailscale Serve 需要以管理员身份启用。',
+        detail: 'Windows 会弹出 UAC 确认。继续吗？',
+        buttons: ['取消', '以管理员身份启用'],
+        defaultId: 1,
+        cancelId: 0,
+      });
+      if (confirm.response === 1) {
+        const ok = await enableTailscaleServeAsAdmin(port);
+        result = { ok, message: ok ? 'Tailscale Serve 已启用。' : '管理员启用失败。' };
+      }
+    }
+    log(result.message);
+    await refreshTailscale();
+    return result;
+  });
+  ipcMain.handle('logs:clear', (event) => {
+    assertShellSender(event);
+    logs = [];
+    sendState();
+    return true;
+  });
+}
+
+function createWindow() {
+  loadAccounts();
+  mainWindow = new BrowserWindow({
+    width: 1320,
+    height: 860,
+    minWidth: 920,
+    minHeight: 620,
+    title: 'Rime Desktop Link',
+    autoHideMenuBar: true,
+    backgroundColor: '#17151f',
+    show: false,
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+    },
+  });
+
+  shellView = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+    },
+  });
+  mainWindow.contentView.addChildView(shellView);
+  shellView.webContents.on('will-navigate', (event) => event.preventDefault());
+  shellView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  shellView.webContents.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+
+  for (const account of accounts) createAccountView(account);
+  layout();
+  mainWindow.on('resize', layout);
+  mainWindow.on('maximize', layout);
+  mainWindow.on('unmaximize', layout);
+  mainWindow.once('ready-to-show', () => {
+    mainWindow.show();
+    layout();
+    switchAccount(activeAccountId);
+  });
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+    shellView = null;
+    accountViews.clear();
+  });
+}
+
+function setupService() {
+  service = new ServiceClient({ app, log });
+  service.on('status', sendState);
+  service.on('confirm_request', async (message) => {
+    const detail = JSON.stringify(message.arguments || {}, null, 2);
+    const result = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: '允许这次操控？',
+      message: `Muse 请求执行：${message.action}`,
+      detail,
+      buttons: ['拒绝', '允许'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    service.sendConfirmResponse(message.id, result.response === 1);
+  });
+  service.on('emergency_stop', () => {
+    log('急停已触发：操控关闭，服务停止。');
+    sendState();
+  });
+  service.startProcess();
+  service.command('status').then(sendState).catch((error) => log(error.message));
+}
+
+app.whenReady().then(() => {
+  registerIpc();
+  createWindow();
+  setupService();
+  const registered = globalShortcut.register('Control+Alt+Shift+F12', async () => {
+    try {
+      await service.command('emergency_stop');
+    } catch (error) {
+      log(error.message);
+    }
+    sendState();
+  });
+  if (!registered) log('急停快捷键注册失败，可能已被其他软件占用。');
+  refreshTailscale().catch(() => {});
+  log('应用已打开。桌面控制服务默认停止，操控默认关闭。');
+});
+
+app.on('second-instance', () => {
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  }
+});
+
+app.on('before-quit', async (event) => {
+  if (!service?.child) return;
+  event.preventDefault();
+  const current = service;
+  service = null;
+  await current.shutdown().catch(() => {});
+  app.quit();
+});
+
+app.on('will-quit', () => globalShortcut.unregisterAll());
+app.on('window-all-closed', () => app.quit());
