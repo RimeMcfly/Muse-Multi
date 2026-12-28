@@ -81,8 +81,8 @@
   "name": "muse-multi-account-desktop",
   "private": true,
   "scripts": {
-    "check": "node --check src/main.js && node --check src/preload.js && node --check src/service-client.js && node --check src/tailscale.js && node --check src/renderer/renderer.js",
-    "dist:win": "electron-builder --win nsis --x64 --publish never",
+    "check": "node --check src/main.js && node --check src/preload.js && node --check src/service-client.js && node --check src/tailscale.js && node --check src/renderer/renderer.js && node --check scripts/build-sidecar.js",
+    "dist:win": "node scripts/build-sidecar.js && electron-builder --win nsis --x64 --publish never",
     "icon": "python scripts/generate_icon.py",
     "pack": "electron-builder --dir",
     "start": "electron .",
