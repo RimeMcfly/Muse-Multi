@@ -50,9 +50,8 @@ function browserUserAgent() {
 app.setName('Muse 多账号桌面版');
 if (!app.requestSingleInstanceLock()) app.quit();
 
-function themeIconPath() {
+function themeIconPath(extension = 'png') {
   const stem = nativeTheme.shouldUseDarkColors ? 'icon-dark' : 'icon-light';
-  const extension = process.platform === 'win32' ? 'ico' : 'png';
   const file = `${stem}.${extension}`;
   return app.isPackaged
     ? path.join(process.resourcesPath, 'icons', file)
@@ -85,7 +84,7 @@ function applyThemeIcon() {
   for (const shortcut of shortcuts) {
     if (!fs.existsSync(shortcut)) continue;
     try {
-      shell.writeShortcutLink(shortcut, 'update', { icon: iconPath, iconIndex: 0 });
+      shell.writeShortcutLink(shortcut, 'update', { icon: themeIconPath('ico'), iconIndex: 0 });
     } catch {
       // A locked or customized shortcut should not stop the app opening.
     }
