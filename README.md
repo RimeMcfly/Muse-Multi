@@ -44,14 +44,38 @@ Click **桌面 (Desktop)** in the left rail to open the desktop-control panel.
   panel and give it to Muse together with the address. Do not share it with
   anyone else; you can rotate it in the panel at any time.
 
-### Let Muse connect from outside (Tailscale)
+### First-time setup: let Muse connect from outside (Tailscale)
 
-1. Install [Tailscale](https://tailscale.com/download/windows) and sign in.
-2. In the panel, click **开启通道 (Open the channel)**. This runs
+Muse runs in the cloud and this app runs on your computer, so they need a
+private channel between them. Tailscale provides that channel; only devices
+signed in to your own Tailscale account can use it. This setup is done once.
+
+1. Install the app above, open it, click **桌面 (Desktop)** in the left rail,
+   and turn on **允许 Rime 操控 (Allow control)**.
+2. Install [Tailscale](https://tailscale.com/download/windows) and sign in
+   with your account. Tailscale starts automatically with Windows afterwards.
+3. Back in the panel, click **开启通道 (Open the channel)**. This runs
    `tailscale serve --bg 8765`, exposing the local service only inside your
-   own tailnet over HTTPS.
-3. Copy the channel address (`https://<your-pc>.<tailnet>.ts.net/mcp`) and
-   the connection token, and give both to Muse.
+   own tailnet over HTTPS. The channel stays open across reboots.
+4. Copy the channel address (`https://<your-pc>.<tailnet>.ts.net/mcp`) from
+   the panel and send it to Muse. It is the address of this computer inside
+   your private channel.
+5. When Muse asks for the connection token, paste the token copied from the
+   panel into the secure entry Muse provides. The token is the password;
+   do not post it in chat or share it with anyone else.
+
+### Everyday use
+
+- No setup is repeated after rebooting. Tailscale starts with Windows, the
+  channel, address, token, and the allow-control switch all stay as they were.
+- Just open this app; the desktop-control service starts with it and Muse can
+  connect. If the app is closed, Muse cannot see or control the desktop.
+- To stop control at any moment, press `Ctrl+Alt+Shift+F12` or turn off
+  **允许 Rime 操控** in the panel. Muse can then only look, not act.
+- If Muse cannot connect, check in order: this app is open, the panel shows
+  the service running, Tailscale is signed in and connected, and the channel
+  address in the panel matches the one Muse has. Rotating the token in the
+  panel means Muse needs the new token before it can connect again.
 
 ## Development
 
@@ -119,12 +143,33 @@ Muse 能看这台电脑的桌面、读窗口内容、操控鼠标和键盘。
 - **连接令牌** 就是连接密码。没有它谁都连不上。在面板里复制，把它和地址
   一起给 Muse。不要发给别人；随时可以在面板里更换。
 
-### 让 Muse 从外面连进来（Tailscale）
+### 第一次设置：让 Muse 从外面连进来（Tailscale）
 
-1. 安装 [Tailscale](https://tailscale.com/download/windows) 并登录你的账号。
-2. 在面板里点 **开启通道**。这一步会把本机服务接到你的 Tailscale
-   安全通道上，只有你自己账号下的设备能进来。
-3. 复制通道地址和连接令牌，一起给 Muse。
+Muse 在云端，这个应用在你的电脑里，中间需要一条私密通道。Tailscale
+就是修这条通道的免费软件，只有登录了你自己 Tailscale 账号的设备能进来。
+下面的设置只需要做一次。
+
+1. 安装上面的应用并打开，点左侧栏的 **桌面**，打开 **允许 Rime 操控**。
+2. 安装 [Tailscale](https://tailscale.com/download/windows) 并登录你的账号。
+   之后 Tailscale 会随 Windows 开机自动启动。
+3. 回到面板，点 **开启通道**。这一步把本机服务接到你的 Tailscale
+   安全通道上，通道重启电脑后也一直留着。
+4. 在面板里复制通道地址（形如 `https://<你的电脑>.<账号>.ts.net/mcp`），
+   发给 Muse。这是你的电脑在这条私密通道里的门牌号。
+5. Muse 会给你一个安全输入框，把面板里复制的连接令牌粘进去。
+   令牌相当于钥匙，不要发在聊天里，也不要给别人。
+
+### 平时使用
+
+- 重启电脑不用重新设置。Tailscale 开机自动启动，通道、地址、令牌和
+  “允许操控”开关都保持原样。
+- 平时只要打开这个应用，桌面控制服务随之启动，Muse 就能连进来。
+  应用关掉时，Muse 看不到也操控不了桌面。
+- 想立刻停下操控，按 `Ctrl+Alt+Shift+F12`，或在面板里关掉
+  **允许 Rime 操控**。关掉后 Muse 只能看，不能动手。
+- Muse 连不上时依次检查：这个应用开着、面板显示服务运行中、
+  Tailscale 已登录且已连接、面板里的通道地址和 Muse 那边的一致。
+  在面板里更换令牌后，要把新令牌给 Muse 才能再连上。
 
 ## 开发
 
