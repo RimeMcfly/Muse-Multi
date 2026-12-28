@@ -187,9 +187,6 @@ function copyFeedback(text) {
 document.querySelector('#desktop-control').addEventListener('click', () => {
   ignoreFailure(api.setPanelOpen(!state?.desktop?.panelOpen));
 });
-document.querySelector('#panel-close').addEventListener('click', () => {
-  ignoreFailure(api.setPanelOpen(false));
-});
 document.querySelector('#allow-control').addEventListener('change', (event) => {
   ignoreFailure(api.setAllowControl(event.target.checked));
 });
