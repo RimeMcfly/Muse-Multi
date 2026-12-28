@@ -50,7 +50,7 @@ const accountViews = new Map();
 const configuredSessions = new Set();
 const avatarTimers = new Map();
 
-app.setName('Rime Desktop Link');
+app.setName('Muse 多账号桌面版');
 if (!app.requestSingleInstanceLock()) app.quit();
 
 function accountsPath() {
@@ -645,7 +645,7 @@ function createWindow() {
     height: 860,
     minWidth: 920,
     minHeight: 620,
-    title: 'Rime Desktop Link',
+    title: 'Muse 多账号桌面版',
     autoHideMenuBar: true,
     backgroundColor: '#17151f',
     show: false,

@@ -62,7 +62,7 @@ class ServiceClient extends EventEmitter {
   launchSpec() {
     if (this.app.isPackaged) {
       return {
-        command: path.join(process.resourcesPath, 'backend', 'RimeDesktopLinkService.exe'),
+        command: path.join(process.resourcesPath, 'backend', 'MuseMultiAccountDesktopService.exe'),
         args: [],
         cwd: process.resourcesPath,
       };
