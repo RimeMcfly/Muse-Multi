@@ -108,7 +108,11 @@ function navigationState() {
   };
 }
 
-function navigateActiveAccount(action) {
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function navigateActiveAccount(action) {
   const webContents = accountViews.get(activeAccountId)?.webContents;
   if (!webContents || webContents.isDestroyed()) return false;
   const history = webContents.navigationHistory;
@@ -123,7 +127,12 @@ function navigateActiveAccount(action) {
   } else if (action === 'reload') {
     webContents.reload();
   } else if (action === 'login') {
-    openLogin(webContents).catch(() => webContents.loadURL(MUSE_URL));
+    await Promise.race([
+      openLogin(webContents).catch(async () => {
+        try { await webContents.loadURL(MUSE_URL); } catch {}
+      }),
+      delay(8000),
+    ]);
   } else {
     return false;
   }
@@ -131,22 +140,108 @@ function navigateActiveAccount(action) {
   return true;
 }
 
-async function openLogin(webContents) {
-  webContents.setZoomFactor(1);
-  if (!isMuseUrl(webContents.getURL())) {
-    await webContents.loadURL(MUSE_URL);
-    return;
-  }
-  const clicked = await webContents.executeJavaScript(`(() => {
-    const items = [...document.querySelectorAll('a, button')];
-    const target = items.find((item) => /^(log in|login|登录|登入)$/i.test((item.innerText || item.textContent || '').trim()))
-      || items.find((item) => /(log in|login|登录|登入)/i.test(item.innerText || item.textContent || ''));
+async function focusLoginInput(webContents) {
+  return webContents.executeJavaScript(`(() => {
+    const visible = (el) => {
+      if (!el) return false;
+      const rect = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      return rect.width > 0 && rect.height > 0
+        && style.display !== 'none' && style.visibility !== 'hidden'
+        && Number(style.opacity) !== 0;
+    };
+    const describe = (el) => [
+      el.type, el.name, el.id, el.placeholder, el.autocomplete,
+      el.getAttribute('aria-label'), el.getAttribute('inputmode'),
+    ].join(' ').toLowerCase();
+    const inputs = [...document.querySelectorAll('input, textarea, [contenteditable="true"]')]
+      .filter(visible)
+      .map((el) => {
+        const text = describe(el);
+        let score = 0;
+        if (el.type === 'email' || el.type === 'tel') score += 100;
+        if (/email|e-mail|mobile|phone|邮箱|邮件|手机|电话/.test(text)) score += 90;
+        if (/username|account|账号|账户/.test(text)) score += 45;
+        if (el.tagName === 'TEXTAREA' || el.isContentEditable) score += 5;
+        return { el, score };
+      })
+      .filter((item) => item.score > 0)
+      .sort((a, b) => b.score - a.score);
+    const target = inputs[0]?.el;
+    if (!target) return null;
+    target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    target.focus({ preventScroll: true });
+    if (typeof target.select === 'function') target.select();
+    const oldOutline = target.style.outline;
+    const oldShadow = target.style.boxShadow;
+    target.style.outline = '2px solid #5f84a3';
+    target.style.boxShadow = '0 0 0 4px rgba(95, 132, 163, .22)';
+    setTimeout(() => {
+      target.style.outline = oldOutline;
+      target.style.boxShadow = oldShadow;
+    }, 1400);
+    return {
+      tag: target.tagName,
+      type: target.type || null,
+      placeholder: target.placeholder || null,
+    };
+  })()`, true);
+}
+
+async function clickVisibleLogin(webContents) {
+  return webContents.executeJavaScript(`(() => {
+    const visible = (el) => {
+      const rect = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      return rect.width > 0 && rect.height > 0
+        && rect.width < 460 && rect.height < 140
+        && style.display !== 'none' && style.visibility !== 'hidden'
+        && Number(style.opacity) !== 0;
+    };
+    const candidates = [...document.querySelectorAll('a, button, [role="button"]')]
+      .filter(visible)
+      .map((el) => {
+        const text = (el.innerText || el.textContent || '').trim().replace(/\\s+/g, ' ');
+        const href = el.href || '';
+        let score = 0;
+        if (/^(log in|login|sign in|登录|登入|登录或创建账户|log in or create an account)$/i.test(text)) score += 100;
+        else if (text.length <= 40 && /(log in|login|sign in|登录|登入)/i.test(text)) score += 60;
+        if (/auth|login|sign-in|signin/i.test(href)) score += 25;
+        return { el, score };
+      })
+      .filter((item) => item.score > 0)
+      .sort((a, b) => b.score - a.score);
+    const target = candidates[0]?.el;
     if (!target) return false;
-    target.scrollIntoView({ block: 'center' });
+    target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    target.focus({ preventScroll: true });
     target.click();
     return true;
   })()`, true);
-  if (!clicked) await webContents.loadURL(MUSE_URL);
+}
+
+async function openLogin(webContents) {
+  webContents.focus();
+  webContents.setZoomFactor(1);
+  if (!isMuseUrl(webContents.getURL())) {
+    await webContents.loadURL(MUSE_URL);
+    await delay(500);
+    await focusLoginInput(webContents).catch(() => null);
+    return;
+  }
+
+  // muse.ai itself is the login page. If the phone/email field is already
+  // on screen, focus it directly instead of clicking a hidden header item.
+  if (await focusLoginInput(webContents).catch(() => null)) return;
+
+  if (await clickVisibleLogin(webContents).catch(() => false)) {
+    await delay(1000);
+    if (await focusLoginInput(webContents).catch(() => null)) return;
+  }
+
+  await webContents.loadURL(MUSE_URL);
+  await delay(700);
+  await focusLoginInput(webContents).catch(() => null);
 }
 
 function cycleAccount(step) {
@@ -604,9 +699,10 @@ function registerIpc() {
     assertShellSender(event);
     return switchAccount(String(id));
   });
-  ipcMain.handle('account:add', (event) => {
+  ipcMain.handle('account:add', (event, name) => {
     assertShellSender(event);
-    const account = newAccount(`账号 ${accounts.length + 1}`);
+    const clean = String(name || '').trim().slice(0, 40);
+    const account = newAccount(clean || `账号 ${accounts.length + 1}`);
     accounts.push(account);
     createAccountView(account);
     switchAccount(account.id);
@@ -631,7 +727,7 @@ function registerIpc() {
     accountViews.get(String(id))?.webContents.reload();
     return true;
   });
-  ipcMain.handle('account:navigate', (event, action) => {
+  ipcMain.handle('account:navigate', async (event, action) => {
     assertShellSender(event);
     return navigateActiveAccount(String(action));
   });
@@ -750,11 +846,51 @@ app.on('window-all-closed', () => app.quit());
 
 async function runSmokeTest() {
   fs.mkdirSync(smokeDir, { recursive: true });
+  const accountView = accountViews.get(activeAccountId);
+
+  let modalCancelOk = false;
+  let modalState = null;
+  try {
+    modalState = await shellView.webContents.executeJavaScript(`(async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      document.querySelector('#add-account').click();
+      await wait(350);
+      const opened = !document.querySelector('#modal').hidden;
+      const title = document.querySelector('#modal-title').textContent;
+      document.querySelector('#rename-cancel').click();
+      await wait(350);
+      const closed = document.querySelector('#modal').hidden;
+      return { opened, title, closed };
+    })()`, true);
+    modalCancelOk = Boolean(modalState?.opened && modalState?.closed && modalState?.title === '添加账号');
+  } catch {}
+
+  let loginFocus = null;
+  try {
+    await shellView.webContents.executeJavaScript(
+      "document.querySelector('#login-account').click(); true",
+      true,
+    );
+    for (let attempt = 0; attempt < 24 && accountView && !loginFocus; attempt += 1) {
+      await delay(350);
+      loginFocus = await accountView.webContents.executeJavaScript(`(() => {
+        const el = document.activeElement;
+        if (!el || !['INPUT', 'TEXTAREA'].includes(el.tagName) && !el.isContentEditable) return null;
+        return {
+          tag: el.tagName,
+          type: el.type || null,
+          placeholder: el.placeholder || null,
+          ariaLabel: el.getAttribute('aria-label'),
+        };
+      })()`, true).catch(() => null);
+    }
+  } catch {}
+  const loginFocusOk = Boolean(loginFocus);
+
   try {
     const shellImage = await shellView.webContents.capturePage();
     fs.writeFileSync(path.join(smokeDir, 'shell.png'), shellImage.toPNG());
   } catch {}
-  const accountView = accountViews.get(activeAccountId);
   let accountUrl = null;
   let accountTitle = null;
   let accountText = '';
@@ -772,16 +908,49 @@ async function runSmokeTest() {
       fs.writeFileSync(path.join(smokeDir, 'account.png'), accountImage.toPNG());
     } catch {}
   }
+
   const iconPath = themeIconPath();
-  const iconLoaded = !nativeImage.createFromPath(iconPath).isEmpty();
+  const icon = nativeImage.createFromPath(iconPath);
+  const iconLoaded = !icon.isEmpty();
+  let iconTransparent = false;
+  if (iconLoaded) {
+    const { width, height } = icon.getSize();
+    const bitmap = icon.toBitmap();
+    const alphaAt = (x, y) => bitmap[(y * width + x) * 4 + 3];
+    iconTransparent = alphaAt(0, 0) === 0
+      && alphaAt(width - 1, 0) === 0
+      && alphaAt(0, height - 1) === 0
+      && alphaAt(width - 1, height - 1) === 0
+      && alphaAt(Math.floor(width / 2), 4) === 0;
+  }
+
+  const exeDir = path.dirname(process.execPath);
+  const tileManifestPath = path.join(exeDir, 'MuseMultiAccountDesktop.VisualElementsManifest.xml');
+  const tileManifestOk = !app.isPackaged || (
+    fs.existsSync(tileManifestPath)
+    && fs.existsSync(path.join(exeDir, 'Assets', 'MuseMultiAccountDesktop-150.png'))
+    && fs.existsSync(path.join(exeDir, 'Assets', 'MuseMultiAccountDesktop-70.png'))
+    && fs.readFileSync(tileManifestPath, 'utf8').includes('BackgroundColor="transparent"')
+  );
+
   const httpStatus = accountHttpStatus.get(activeAccountId)?.statusCode || null;
   const accountPageOk = !(httpStatus >= 400) && !String(accountText).includes('4xx Client Error');
   const result = {
-    ok: Boolean(mainWindow && mainWindow.isVisible() && shellView && accountView && iconLoaded && accountPageOk),
+    ok: Boolean(
+      mainWindow && mainWindow.isVisible() && shellView && accountView
+      && iconLoaded && iconTransparent && tileManifestOk
+      && modalCancelOk && loginFocusOk && accountPageOk
+    ),
     visible: Boolean(mainWindow?.isVisible()),
     darkMode: nativeTheme.shouldUseDarkColors,
     iconPath,
     iconLoaded,
+    iconTransparent,
+    tileManifestOk,
+    modalCancelOk,
+    modalState,
+    loginFocusOk,
+    loginFocus,
     title: mainWindow?.getTitle() || null,
     bounds: mainWindow?.getBounds() || null,
     shellUrl: shellView?.webContents.getURL() || null,

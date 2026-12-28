@@ -3,7 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('desktopLink', {
   getState: () => ipcRenderer.invoke('app:get-state'),
   switchAccount: (id) => ipcRenderer.invoke('account:switch', id),
-  addAccount: () => ipcRenderer.invoke('account:add'),
+  addAccount: (name) => ipcRenderer.invoke('account:add', name),
   renameAccount: (id, name) => ipcRenderer.invoke('account:rename', id, name),
   deleteAccount: (id) => ipcRenderer.invoke('account:delete', id),
   reloadAccount: (id) => ipcRenderer.invoke('account:reload', id),
