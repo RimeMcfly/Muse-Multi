@@ -142,7 +142,7 @@ async function navigateActiveAccount(action) {
           openLogin(webContents).catch(async () => {
             try { await webContents.loadURL(MUSE_URL); } catch {}
           }),
-          delay(8000),
+          delay(12000),
         ]);
       } finally {
         loginInProgress.delete(webContents.id);
@@ -169,7 +169,14 @@ async function focusLoginInput(webContents) {
       el.type, el.name, el.id, el.placeholder, el.autocomplete,
       el.getAttribute('aria-label'), el.getAttribute('inputmode'),
     ].join(' ').toLowerCase();
-    const inputs = [...document.querySelectorAll('input, textarea, [contenteditable="true"]')]
+    const collect = (root, out = []) => {
+      out.push(...root.querySelectorAll('input, textarea, [contenteditable="true"]'));
+      for (const el of root.querySelectorAll('*')) {
+        if (el.shadowRoot) collect(el.shadowRoot, out);
+      }
+      return out;
+    };
+    const inputs = collect(document)
       .filter(visible)
       .map((el) => {
         const text = describe(el);
@@ -236,30 +243,66 @@ async function clickVisibleLogin(webContents) {
   })()`, true);
 }
 
+
+function waitForPageLoad(webContents, timeout = 6000) {
+  if (!webContents.isLoading()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, timeout);
+    function done() {
+      clearTimeout(timer);
+      webContents.removeListener('did-stop-loading', done);
+      webContents.removeListener('did-fail-load', done);
+      resolve();
+    }
+    webContents.once('did-stop-loading', done);
+    webContents.once('did-fail-load', done);
+  });
+}
+
+async function focusLoginWithRetry(webContents, attempts = 14) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (webContents.isDestroyed()) return null;
+    await waitForPageLoad(webContents, 2500);
+    webContents.focus();
+    const focused = await focusLoginInput(webContents).catch(() => null);
+    if (focused) {
+      await delay(300);
+      const active = await webContents.executeJavaScript(`(() => {
+        let el = document.activeElement;
+        while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+        if (!el || !['INPUT', 'TEXTAREA'].includes(el.tagName) && !el.isContentEditable) return null;
+        return { tag: el.tagName, type: el.type || null, placeholder: el.placeholder || null };
+      })()`, true).catch(() => null);
+      if (active) return active;
+    }
+    await delay(350);
+  }
+  return null;
+}
+
 async function openLogin(webContents) {
   webContents.focus();
   webContents.setZoomFactor(1);
   if (!isMuseUrl(webContents.getURL())) {
     await webContents.loadURL(MUSE_URL);
-    await delay(500);
-    await focusLoginInput(webContents).catch(() => null);
+    await focusLoginWithRetry(webContents);
     return;
   }
 
-  // muse.ai itself is the login page. If the phone/email field is already
-  // on screen, focus it directly instead of clicking a hidden header item.
-  if (await focusLoginInput(webContents).catch(() => null)) return;
+  // muse.ai itself is the login page. Wait for any reload already in
+  // progress, then focus the phone/email field directly instead of clicking
+  // a hidden header item. Retrying also covers the page finishing a
+  // navigation just after the first focus attempt.
+  if (await focusLoginWithRetry(webContents, 8)) return;
 
   if (await clickVisibleLogin(webContents).catch(() => false)) {
-    await delay(1000);
-    if (await focusLoginInput(webContents).catch(() => null)) return;
+    await delay(700);
+    if (await focusLoginWithRetry(webContents, 10)) return;
   }
 
   await webContents.loadURL(MUSE_URL);
-  await delay(700);
-  await focusLoginInput(webContents).catch(() => null);
+  await focusLoginWithRetry(webContents, 14);
 }
-
 function cycleAccount(step) {
   if (!accounts.length) return false;
   const index = accounts.findIndex((item) => item.id === activeAccountId);
