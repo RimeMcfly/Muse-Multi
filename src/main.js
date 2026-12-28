@@ -39,6 +39,9 @@ const configuredSessions = new Set();
 const avatarTimers = new Map();
 const accountHttpStatus = new Map();
 const loginInProgress = new Set();
+let pageTheme = null;
+let themeSyncTimer = null;
+let themeSyncInFlight = false;
 
 function browserUserAgent() {
   // Electron's default UA contains the Chinese app name and an Electron token.
@@ -97,6 +100,80 @@ function applyThemeIcon() {
       // A locked or customized shortcut should not stop the app opening.
     }
   }
+}
+
+
+async function detectPageTheme(webContents) {
+  return webContents.executeJavaScript(`(() => {
+    let stored = null;
+    try {
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i) || '';
+        if (!/theme|appearance|color[-_ ]?mode/i.test(key)) continue;
+        const value = String(localStorage.getItem(key) || '').toLowerCase();
+        if (value.includes('system')) stored = 'system';
+        else if (value.includes('dark')) stored = 'dark';
+        else if (value.includes('light')) stored = 'light';
+        if (stored) break;
+      }
+    } catch {}
+    if (stored === 'dark' || stored === 'light') return { theme: stored, stored };
+
+    const root = document.documentElement;
+    const body = document.body;
+    const marker = [
+      root.className, body?.className || '',
+      root.dataset.theme || '', root.dataset.mode || '', root.dataset.appearance || '',
+      body?.dataset.theme || '', body?.dataset.mode || '', body?.dataset.appearance || '',
+    ].join(' ').toLowerCase();
+    if (/(^|\\s)(dark|theme-dark|dark-mode)(\\s|$)/.test(marker)) return { theme: 'dark', stored };
+    if (/(^|\\s)(light|theme-light|light-mode)(\\s|$)/.test(marker)) return { theme: 'light', stored };
+
+    const scheme = getComputedStyle(root).colorScheme || '';
+    if (scheme.includes('dark') && !scheme.includes('light')) return { theme: 'dark', stored };
+    if (scheme.includes('light') && !scheme.includes('dark')) return { theme: 'light', stored };
+
+    const parse = (value) => {
+      const match = String(value || '').match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);
+      if (!match || Number(match[4] ?? 1) === 0) return null;
+      const [r, g, b] = match.slice(1, 4).map(Number);
+      return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+    };
+    const luminance = parse(getComputedStyle(body || root).backgroundColor)
+      ?? parse(getComputedStyle(root).backgroundColor);
+    if (luminance === null) return { theme: null, stored };
+    return { theme: luminance < 0.45 ? 'dark' : 'light', stored };
+  })()`, true).catch(() => null);
+}
+
+async function syncFrameTheme() {
+  if (themeSyncInFlight) return;
+  const webContents = accountViews.get(activeAccountId)?.webContents;
+  if (!webContents || webContents.isDestroyed() || webContents.isLoading()) return;
+  themeSyncInFlight = true;
+  try {
+    const detected = await Promise.race([
+      detectPageTheme(webContents),
+      delay(1500).then(() => null),
+    ]);
+    if (!detected) return;
+    // If Muse itself is set to follow the system, leave Electron on the
+    // system theme too. An explicit Muse light/dark choice overrides the
+    // Windows theme so the title bar, rail and menus match the page.
+    const desired = detected.stored === 'system' ? 'system' : detected.theme;
+    if (!desired) return;
+    pageTheme = detected.theme;
+    if (nativeTheme.themeSource !== desired) {
+      nativeTheme.themeSource = desired;
+    }
+    applyThemeIcon();
+  } finally {
+    themeSyncInFlight = false;
+  }
+}
+
+function scheduleFrameThemeSync(delayMs = 250) {
+  setTimeout(() => { syncFrameTheme().catch(() => {}); }, delayMs);
 }
 
 function accountsPath() {
@@ -572,6 +649,11 @@ function createAccountView(account) {
   view.webContents.on('did-finish-load', scheduleAvatar);
   view.webContents.on('did-navigate-in-page', scheduleAvatar);
   view.webContents.on('did-navigate', scheduleAvatar);
+  for (const eventName of ['did-finish-load', 'did-navigate', 'did-navigate-in-page']) {
+    view.webContents.on(eventName, () => {
+      if (account.id === activeAccountId) scheduleFrameThemeSync();
+    });
+  }
   for (const eventName of ['did-start-loading', 'did-stop-loading', 'did-navigate', 'did-navigate-in-page', 'did-fail-load']) {
     view.webContents.on(eventName, sendState);
   }
@@ -637,6 +719,7 @@ function switchAccount(id) {
   layout();
   accountViews.get(id)?.webContents.focus();
   scheduleAvatarCapture(id);
+  scheduleFrameThemeSync(100);
   sendState();
   return true;
 }
@@ -951,6 +1034,9 @@ app.whenReady().then(() => {
   nativeTheme.on('updated', applyThemeIcon);
   createWindow();
   applyThemeIcon();
+  scheduleFrameThemeSync(800);
+  themeSyncTimer = setInterval(() => { syncFrameTheme().catch(() => {}); }, 700);
+  themeSyncTimer.unref?.();
   if (smokeDir) setTimeout(() => runSmokeTest().catch((error) => {
     try {
       fs.mkdirSync(smokeDir, { recursive: true });
@@ -1011,10 +1097,7 @@ async function runSmokeTest() {
 
   let loginFocus = null;
   try {
-    await shellView.webContents.executeJavaScript(
-      "document.querySelector('#login-account').click(); true",
-      true,
-    );
+    if (accountView) openLogin(accountView.webContents).catch(() => {});
     for (let attempt = 0; attempt < 24 && accountView && !loginFocus; attempt += 1) {
       await delay(350);
       loginFocus = await accountView.webContents.executeJavaScript(`(() => {
@@ -1030,6 +1113,39 @@ async function runSmokeTest() {
     }
   } catch {}
   const loginFocusOk = Boolean(loginFocus);
+
+  let frameThemeOk = false;
+  let frameTheme = null;
+  let loginButtonAbsent = false;
+  try {
+    loginButtonAbsent = await shellView.webContents.executeJavaScript(
+      "!document.querySelector('#login-account')",
+      true,
+    );
+    if (accountView) {
+      await accountView.webContents.executeJavaScript(`(() => {
+        document.documentElement.classList.remove('light');
+        document.documentElement.classList.add('dark');
+        if (document.body) document.body.style.backgroundColor = '#111318';
+        return true;
+      })()`, true);
+      for (let attempt = 0; attempt < 16 && !frameThemeOk; attempt += 1) {
+        await delay(300);
+        frameTheme = await shellView.webContents.executeJavaScript(`(() => {
+          const rail = document.querySelector('#rail');
+          return {
+            prefersDark: matchMedia('(prefers-color-scheme: dark)').matches,
+            railBackground: rail ? getComputedStyle(rail).backgroundColor : null,
+          };
+        })()`, true).catch(() => null);
+        frameThemeOk = Boolean(
+          nativeTheme.shouldUseDarkColors
+          && frameTheme?.prefersDark
+          && frameTheme?.railBackground === 'rgb(36, 38, 42)'
+        );
+      }
+    }
+  } catch {}
 
   try {
     const shellImage = await shellView.webContents.capturePage();
@@ -1083,7 +1199,8 @@ async function runSmokeTest() {
     ok: Boolean(
       mainWindow && mainWindow.isVisible() && shellView && accountView
       && iconLoaded && iconTransparent && tileManifestOk
-      && modalCancelOk && modalSaveOk && accountSwitchOk && loginFocusOk && accountPageOk
+      && modalCancelOk && modalSaveOk && accountSwitchOk && loginFocusOk
+      && frameThemeOk && loginButtonAbsent && accountPageOk
     ),
     visible: Boolean(mainWindow?.isVisible()),
     darkMode: nativeTheme.shouldUseDarkColors,
@@ -1097,6 +1214,11 @@ async function runSmokeTest() {
     modalState,
     loginFocusOk,
     loginFocus,
+    frameThemeOk,
+    frameTheme,
+    pageTheme,
+    themeSource: nativeTheme.themeSource,
+    loginButtonAbsent,
     title: mainWindow?.getTitle() || null,
     bounds: mainWindow?.getBounds() || null,
     shellUrl: shellView?.webContents.getURL() || null,
