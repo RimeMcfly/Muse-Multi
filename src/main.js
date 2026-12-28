@@ -122,6 +122,47 @@ function log(message) {
   sendState();
 }
 
+function navigationState() {
+  const webContents = accountViews.get(activeAccountId)?.webContents;
+  if (!webContents || webContents.isDestroyed()) {
+    return { canGoBack: false, canGoForward: false, loading: false };
+  }
+  const history = webContents.navigationHistory;
+  return {
+    canGoBack: history ? history.canGoBack() : webContents.canGoBack(),
+    canGoForward: history ? history.canGoForward() : webContents.canGoForward(),
+    loading: webContents.isLoading(),
+  };
+}
+
+function navigateActiveAccount(action) {
+  const webContents = accountViews.get(activeAccountId)?.webContents;
+  if (!webContents || webContents.isDestroyed()) return false;
+  const history = webContents.navigationHistory;
+  if (action === 'back') {
+    if (history ? history.canGoBack() : webContents.canGoBack()) {
+      if (history) history.goBack(); else webContents.goBack();
+    }
+  } else if (action === 'forward') {
+    if (history ? history.canGoForward() : webContents.canGoForward()) {
+      if (history) history.goForward(); else webContents.goForward();
+    }
+  } else if (action === 'reload') {
+    webContents.reload();
+  } else {
+    return false;
+  }
+  sendState();
+  return true;
+}
+
+function cycleAccount(step) {
+  if (!accounts.length) return false;
+  const index = accounts.findIndex((item) => item.id === activeAccountId);
+  const next = accounts[(index + step + accounts.length) % accounts.length];
+  return switchAccount(next.id);
+}
+
 function publicState() {
   return {
     accounts: accounts.map(({ id, name, avatarDataUrl, avatarMode }) => ({
@@ -132,6 +173,7 @@ function publicState() {
     })),
     activeAccountId,
     panelOpen,
+    navigation: navigationState(),
     service: service?.status || {
       running: false,
       port: 8765,
@@ -346,6 +388,32 @@ function createAccountView(account) {
   view.webContents.on('did-finish-load', scheduleAvatar);
   view.webContents.on('did-navigate-in-page', scheduleAvatar);
   view.webContents.on('did-navigate', scheduleAvatar);
+  for (const eventName of ['did-start-loading', 'did-stop-loading', 'did-navigate', 'did-navigate-in-page']) {
+    view.webContents.on(eventName, sendState);
+  }
+  view.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    const key = String(input.key || '');
+    if ((input.control || input.meta) && key.toLowerCase() === 'r') {
+      event.preventDefault();
+      navigateActiveAccount('reload');
+    } else if (input.alt && key === 'ArrowLeft') {
+      event.preventDefault();
+      navigateActiveAccount('back');
+    } else if (input.alt && key === 'ArrowRight') {
+      event.preventDefault();
+      navigateActiveAccount('forward');
+    } else if (input.control && key === 'Tab') {
+      event.preventDefault();
+      cycleAccount(input.shift ? -1 : 1);
+    } else if (input.control && /^[1-9]$/.test(key)) {
+      const target = accounts[Number(key) - 1];
+      if (target) {
+        event.preventDefault();
+        switchAccount(target.id);
+      }
+    }
+  });
   view.webContents.loadURL(MUSE_URL);
   accountViews.set(account.id, view);
   mainWindow.contentView.addChildView(view);
@@ -586,6 +654,10 @@ function registerIpc() {
     assertShellSender(event);
     accountViews.get(String(id))?.webContents.reload();
     return true;
+  });
+  ipcMain.handle('account:navigate', (event, action) => {
+    assertShellSender(event);
+    return navigateActiveAccount(String(action));
   });
   ipcMain.handle('account:choose-avatar', async (event, id) => {
     assertShellSender(event);
