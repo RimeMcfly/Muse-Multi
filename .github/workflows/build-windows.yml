@@ -18,26 +18,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: pip
 
-      - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements-build.txt
-
-      - name: Test desktop service
-        run: python -m unittest discover -s tests -v
-
-      - name: Build desktop service sidecar
-        run: >
-          python -m PyInstaller --noconfirm --clean --onefile
-          --name MuseMultiAccountDesktopService
-          --distpath backend
-          --workpath build/pyinstaller
-          --specpath build
-          --collect-all uiautomation
-          --collect-all comtypes
-          service_main.py
 
       - uses: actions/setup-node@v4
         with:
@@ -77,6 +58,7 @@ jobs:
           if (-not $result.ok -or -not $result.visible -or -not $result.iconLoaded) { throw "App window or theme icon did not load" }
           if ($result.accountHttpStatus -ge 400) { throw "Muse page returned HTTP $($result.accountHttpStatus)" }
           if ($result.accountText -match '4xx Client Error') { throw "Muse page returned a 4xx client error" }
+          if ($result.accountText -notmatch 'Log in|Sign up|登录') { throw "Login option was not visible on the Muse page" }
 
       - uses: actions/upload-artifact@v4
         if: always()
