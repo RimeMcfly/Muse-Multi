@@ -6,7 +6,6 @@ const renameForm = document.querySelector('#rename-form');
 const renameInput = document.querySelector('#rename-input');
 const renameCancel = document.querySelector('#rename-cancel');
 const renameSave = document.querySelector('#rename-save');
-const loginButton = document.querySelector('#login-account');
 let state = null;
 let renamingId = null;
 let modalMode = 'rename';
@@ -142,19 +141,6 @@ renameForm.addEventListener('submit', async (event) => {
     savingModal = false;
     renameSave.disabled = false;
     renameCancel.disabled = false;
-  }
-});
-loginButton.addEventListener('click', async () => {
-  if (loginButton.disabled) return;
-  loginButton.disabled = true;
-  loginButton.textContent = '打开中';
-  try {
-    await api.navigateAccount('login');
-  } catch {
-    // The main process falls back to reloading the Muse home page.
-  } finally {
-    loginButton.disabled = false;
-    loginButton.textContent = '登录';
   }
 });
 document.querySelector('#nav-back').addEventListener('click', () => ignoreFailure(api.navigateAccount('back')));

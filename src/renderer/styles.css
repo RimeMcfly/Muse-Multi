@@ -102,12 +102,6 @@ button.small { padding: 4px 8px; font-size: 12px; }
 .rail-spacer { flex: 1; min-height: 12px; }
 .rail-divider { width: 34px; border-top: 1px solid var(--border); margin: 2px 0; }
 
-.login-button {
-  width: 58px; height: 36px; padding: 0; border-radius: 18px;
-  background: var(--primary); border-color: var(--primary); color: #fff;
-  font-size: 14px; font-weight: 650; flex: none;
-}
-.login-button:hover { background: var(--primary-hover); }
 h2 { font-size: 15px; margin: 0 0 8px; }
 .button-row { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 .button-row.end { justify-content: flex-end; }
