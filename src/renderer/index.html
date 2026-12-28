@@ -9,10 +9,19 @@
 </head>
 <body>
   <aside id="rail" aria-label="Muse 账号">
-    <div class="brand" title="Muse 多账号桌面版">M</div>
     <div id="accounts"></div>
     <button id="add-account" class="rail-button add" title="添加账号" aria-label="添加账号">+</button>
     <div class="rail-spacer"></div>
+    <div class="rail-divider"></div>
+    <button id="nav-back" class="rail-button nav" title="后退（Alt + ←）" aria-label="后退">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+    </button>
+    <button id="nav-forward" class="rail-button nav" title="前进（Alt + →）" aria-label="前进">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
+    </button>
+    <button id="nav-reload" class="rail-button nav" title="刷新当前账号（Ctrl + R）" aria-label="刷新当前账号">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"/></svg>
+    </button>
     <button id="panel-toggle" class="rail-button control" title="桌面控制" aria-label="桌面控制">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
     </button>

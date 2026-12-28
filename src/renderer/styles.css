@@ -64,36 +64,45 @@ button.small { padding: 4px 8px; font-size: 12px; }
   border-right: 1px solid var(--border);
   z-index: 3;
 }
-.brand {
-  width: 42px; height: 42px; display: grid; place-items: center;
-  border: 1px solid var(--border);
-  border-radius: 13px; font-weight: 750; font-size: 21px;
-  color: var(--brand-text); background: var(--brand-bg);
-  margin-bottom: 4px;
-}
-#accounts { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; scrollbar-width: none; }
+#accounts { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; scrollbar-width: none; }
 #accounts::-webkit-scrollbar { display: none; }
 .account {
-  position: relative; width: 52px; height: 52px; padding: 0;
-  border-radius: 50%; border: 2px solid transparent; background: transparent;
+  position: relative; width: 64px; min-height: 66px; padding: 4px 2px 3px;
+  display: flex; flex-direction: column; align-items: center; gap: 3px;
+  border-radius: 12px; border: 1px solid transparent; background: transparent;
 }
-.account.active { border-color: var(--active); }
+.account:hover { background: var(--button-hover); }
+.account.active { background: var(--button); border-color: var(--border); }
+.avatar-wrap {
+  width: 48px; height: 48px; border-radius: 50%; overflow: hidden;
+  border: 2px solid transparent; flex: none;
+}
+.account.active .avatar-wrap { border-color: var(--active); }
 .account img, .avatar-fallback {
   width: 100%; height: 100%; border-radius: 50%; display: grid; place-items: center;
-  object-fit: cover; font-weight: 700; font-size: 19px; color: #eef1f4;
+  object-fit: cover; font-weight: 700; font-size: 18px; color: #eef1f4;
 }
+.account-name {
+  max-width: 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 11px; line-height: 1.2; color: var(--muted);
+}
+.account.active .account-name { color: var(--text); font-weight: 600; }
 .avatar-fallback { background: #46515e; }
 .account:nth-child(3n+2) .avatar-fallback { background: #4d5a52; }
 .account:nth-child(3n) .avatar-fallback { background: #5d5258; }
 .rail-button {
-  width: 46px; height: 46px; border-radius: 50%; padding: 0;
-  display: grid; place-items: center; font-size: 26px; line-height: 1;
-  background: var(--button); color: var(--muted);
+  width: 42px; height: 42px; border-radius: 50%; padding: 0;
+  display: grid; place-items: center; font-size: 24px; line-height: 1;
+  background: var(--button); color: var(--muted); flex: none;
 }
 .rail-button:hover { color: var(--text); }
+.rail-button:disabled { opacity: .32; cursor: default; }
 .rail-button.active { background: var(--primary); border-color: var(--primary); color: #fff; }
-.rail-button svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
-.rail-spacer { flex: 1; }
+.rail-button svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.rail-button.loading svg { animation: spin .9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.rail-spacer { flex: 1; min-height: 12px; }
+.rail-divider { width: 34px; border-top: 1px solid var(--border); margin: 2px 0; }
 
 #panel {
   position: fixed; top: 0; bottom: 0; left: 76px; width: 320px;
