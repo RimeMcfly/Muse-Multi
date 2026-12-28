@@ -22,7 +22,7 @@ const {
   enableTailscaleServeAsAdmin,
 } = require('./tailscale');
 
-const MUSE_URL = 'https://muse.ai';
+const MUSE_URL = 'https://muse.ai/';
 const RAIL_WIDTH = 76;
 const PANEL_WIDTH = 320;
 const AUTH_HOSTS = new Set([
@@ -52,6 +52,19 @@ const smokeArg = process.argv.find((arg) => arg.startsWith('--smoke-test='));
 const smokeDir = smokeArg ? smokeArg.slice('--smoke-test='.length) : null;
 const configuredSessions = new Set();
 const avatarTimers = new Map();
+const accountHttpStatus = new Map();
+
+function browserUserAgent() {
+  // Electron's default UA contains the Chinese app name and an Electron token.
+  // Some edges reject that header outright, so present a normal Chrome UA.
+  const chromeMajor = String(process.versions.chrome || '142').split('.')[0];
+  const platform = process.platform === 'win32'
+    ? 'Windows NT 10.0; Win64; x64'
+    : process.platform === 'darwin'
+      ? 'Macintosh; Intel Mac OS X 10_15_7'
+      : 'X11; Linux x86_64';
+  return `Mozilla/5.0 (${platform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeMajor}.0.0.0 Safari/537.36`;
+}
 
 app.setName('Muse 多账号桌面版');
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -227,6 +240,19 @@ function configureSession(accountId) {
   if (configuredSessions.has(partition)) return session.fromPartition(partition);
   const accountSession = session.fromPartition(partition);
   configuredSessions.add(partition);
+  accountSession.setUserAgent(browserUserAgent(), 'zh-CN,zh;q=0.9,en;q=0.8');
+  accountSession.setProxy({ mode: 'system' }).catch(() => {});
+  accountSession.webRequest.onCompleted(
+    { urls: ['https://muse.ai/*', 'https://*.muse.ai/*'] },
+    (details) => {
+      if (details.resourceType === 'mainFrame') {
+        accountHttpStatus.set(accountId, {
+          statusCode: details.statusCode,
+          url: details.url,
+        });
+      }
+    },
+  );
 
   const allowed = (permission, requestingUrl, details = {}) => {
     if (!isMuseUrl(requestingUrl)) return false;
@@ -283,6 +309,7 @@ function attachAccountGuards(webContents, accountId) {
     return { action: 'deny' };
   });
   webContents.on('did-create-window', (child) => {
+    child.webContents.setUserAgent(browserUserAgent());
     child.webContents.on('will-navigate', (event, url) => {
       if (isMuseUrl(url) || isAuthUrl(url)) return;
       try {
@@ -312,7 +339,8 @@ function attachAccountGuards(webContents, accountId) {
 function createAccountView(account) {
   configureSession(account.id);
   const view = new WebContentsView({ webPreferences: secureWebPreferences(account.id) });
-  view.setBackgroundColor('#ffffff');
+  view.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#202124' : '#f3f4f6');
+  view.webContents.setUserAgent(browserUserAgent());
   attachAccountGuards(view.webContents, account.id);
   const scheduleAvatar = () => scheduleAvatarCapture(account.id);
   view.webContents.on('did-finish-load', scheduleAvatar);
@@ -694,7 +722,7 @@ function createWindow() {
     title: 'Muse 多账号桌面版',
     ...(windowIcon.isEmpty() ? {} : { icon: windowIcon }),
     autoHideMenuBar: true,
-    backgroundColor: '#17151f',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#202124' : '#f3f4f6',
     show: false,
     webPreferences: {
       nodeIntegration: false,
@@ -790,7 +818,7 @@ app.whenReady().then(() => {
       fs.mkdirSync(smokeDir, { recursive: true });
       fs.writeFileSync(path.join(smokeDir, 'result.json'), JSON.stringify({ ok: false, error: String(error?.stack || error) }, null, 2));
     } finally { app.quit(); }
-  }), 5000);
+  }), 12000);
 });
 
 app.on('second-instance', () => {
@@ -822,8 +850,17 @@ async function runSmokeTest() {
   } catch (error) { log(`Smoke shell capture failed: ${error.message}`); }
   const accountView = accountViews.get(activeAccountId);
   let accountUrl = null;
+  let accountTitle = null;
+  let accountText = '';
   if (accountView) {
     accountUrl = accountView.webContents.getURL();
+    accountTitle = accountView.webContents.getTitle();
+    try {
+      accountText = await accountView.webContents.executeJavaScript(
+        'document.body ? document.body.innerText.slice(0, 300) : ""',
+        true,
+      );
+    } catch (error) { log(`Smoke account text failed: ${error.message}`); }
     try {
       const accountImage = await accountView.webContents.capturePage();
       fs.writeFileSync(path.join(smokeDir, 'account.png'), accountImage.toPNG());
@@ -831,8 +868,10 @@ async function runSmokeTest() {
   }
   const iconPath = themeIconPath();
   const iconLoaded = !nativeImage.createFromPath(iconPath).isEmpty();
+  const httpStatus = accountHttpStatus.get(activeAccountId)?.statusCode || null;
+  const accountPageOk = !(httpStatus >= 400) && !String(accountText).includes('4xx Client Error');
   const result = {
-    ok: Boolean(mainWindow && mainWindow.isVisible() && shellView && accountView && iconLoaded && (process.platform !== 'win32' || service?.status.sidecarRunning)),
+    ok: Boolean(mainWindow && mainWindow.isVisible() && shellView && accountView && iconLoaded && accountPageOk && (process.platform !== 'win32' || service?.status.sidecarRunning)),
     visible: Boolean(mainWindow?.isVisible()),
     darkMode: nativeTheme.shouldUseDarkColors,
     iconPath,
@@ -841,6 +880,10 @@ async function runSmokeTest() {
     bounds: mainWindow?.getBounds() || null,
     shellUrl: shellView?.webContents.getURL() || null,
     accountUrl,
+    accountTitle,
+    accountHttpStatus: httpStatus,
+    accountText,
+    userAgent: accountView?.webContents.getUserAgent() || null,
     accountCount: accounts.length,
     activeAccountId,
     service: service?.status || null,
