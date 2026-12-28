@@ -11,3 +11,5 @@ config.json
 accounts.json
 logs/
 .DS_Store
+desktop-control.json
+desktop-token.bin
