@@ -10,17 +10,17 @@
 <body>
   <aside id="rail" aria-label="Muse 账号">
     <div id="accounts"></div>
-    <button id="add-account" class="rail-button add" title="添加账号" aria-label="添加账号">+</button>
-    <button id="login-account" class="login-button" title="打开当前账号的登录页">登录</button>
+    <button type="button" id="add-account" class="rail-button add" title="添加账号" aria-label="添加账号">+</button>
+    <button type="button" id="login-account" class="login-button" title="打开当前账号的登录页">登录</button>
     <div class="rail-spacer"></div>
     <div class="rail-divider"></div>
-    <button id="nav-back" class="rail-button nav" title="后退（Alt + ←）" aria-label="后退">
+    <button type="button" id="nav-back" class="rail-button nav" title="后退（Alt + ←）" aria-label="后退">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
     </button>
-    <button id="nav-forward" class="rail-button nav" title="前进（Alt + →）" aria-label="前进">
+    <button type="button" id="nav-forward" class="rail-button nav" title="前进（Alt + →）" aria-label="前进">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>
     </button>
-    <button id="nav-reload" class="rail-button nav" title="刷新当前账号（Ctrl + R）" aria-label="刷新当前账号">
+    <button type="button" id="nav-reload" class="rail-button nav" title="刷新当前账号（Ctrl + R）" aria-label="刷新当前账号">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"/></svg>
     </button>
   </aside>
@@ -29,10 +29,10 @@
   <div id="modal" hidden>
     <form id="rename-form" class="modal-card">
       <h2 id="modal-title">账号名称</h2>
-      <input id="rename-input" maxlength="40" autocomplete="off">
+      <input id="rename-input" maxlength="40" autocomplete="off" aria-label="账号名称">
       <div class="button-row end">
         <button type="button" id="rename-cancel">取消</button>
-        <button type="submit" class="primary">保存</button>
+        <button type="submit" id="rename-save" class="primary">保存</button>
       </div>
     </form>
   </div>
