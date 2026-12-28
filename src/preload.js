@@ -1,6 +1,6 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
-contextBridge.exposeInMainWorld('desktopLink', {
+contextBridge.exposeInMainWorld('museDesktop', {
   getState: () => ipcRenderer.invoke('app:get-state'),
   switchAccount: (id) => ipcRenderer.invoke('account:switch', id),
   addAccount: (name) => ipcRenderer.invoke('account:add', name),
@@ -12,6 +12,18 @@ contextBridge.exposeInMainWorld('desktopLink', {
   restoreAutoAvatar: (id) => ipcRenderer.invoke('account:restore-auto-avatar', id),
   showAccountMenu: (id) => ipcRenderer.invoke('account:show-menu', id),
   setModalOpen: (open) => ipcRenderer.invoke('modal:set-open', open),
+  setPanelOpen: (open) => ipcRenderer.invoke('desktop:set-panel-open', open),
+  setAllowControl: (value) => ipcRenderer.invoke('desktop:set-allow-control', value),
+  setConfirmEachAction: (value) => ipcRenderer.invoke('desktop:set-confirm', value),
+  emergencyStop: () => ipcRenderer.invoke('desktop:emergency-stop'),
+  copyToken: () => ipcRenderer.invoke('desktop:copy-token'),
+  copyLocalAddress: () => ipcRenderer.invoke('desktop:copy-local-address'),
+  copyTailscaleAddress: () => ipcRenderer.invoke('desktop:copy-tailscale-address'),
+  rotateToken: () => ipcRenderer.invoke('desktop:rotate-token'),
+  refreshTailscale: () => ipcRenderer.invoke('desktop:refresh-tailscale'),
+  enableTailscale: () => ipcRenderer.invoke('desktop:enable-tailscale'),
+  openTailscaleDownload: () => ipcRenderer.invoke('desktop:open-tailscale-download'),
+  restartService: () => ipcRenderer.invoke('desktop:restart-service'),
   onState: (callback) => {
     const listener = (_event, state) => callback(state);
     ipcRenderer.on('app:state', listener);
