@@ -3,9 +3,7 @@ const {
   BrowserWindow,
   WebContentsView,
   Menu,
-  clipboard,
   dialog,
-  globalShortcut,
   ipcMain,
   nativeImage,
   nativeTheme,
@@ -15,16 +13,9 @@ const {
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { ServiceClient } = require('./service-client');
-const {
-  getTailscaleStatus,
-  enableTailscaleServe,
-  enableTailscaleServeAsAdmin,
-} = require('./tailscale');
 
 const MUSE_URL = 'https://muse.ai/';
 const RAIL_WIDTH = 76;
-const PANEL_WIDTH = 320;
 const AUTH_HOSTS = new Set([
   'accounts.google.com',
   'login.microsoftonline.com',
@@ -34,19 +25,9 @@ const AUTH_HOSTS = new Set([
 
 let mainWindow = null;
 let shellView = null;
-let service = null;
 let accounts = [];
 let activeAccountId = null;
-let panelOpen = false;
 let modalOpen = false;
-let logs = [];
-let tailscaleState = {
-  installed: false,
-  connected: false,
-  serveEnabled: false,
-  url: null,
-  message: '尚未检查',
-};
 const accountViews = new Map();
 const smokeArg = process.argv.find((arg) => arg.startsWith('--smoke-test='));
 const smokeDir = smokeArg ? smokeArg.slice('--smoke-test='.length) : null;
@@ -115,13 +96,6 @@ function accountsPath() {
   return path.join(app.getPath('userData'), 'accounts.json');
 }
 
-function log(message) {
-  const line = `[${new Date().toLocaleTimeString('zh-CN', { hour12: false })}] ${message}`;
-  logs.push(line);
-  if (logs.length > 300) logs = logs.slice(-300);
-  sendState();
-}
-
 function navigationState() {
   const webContents = accountViews.get(activeAccountId)?.webContents;
   if (!webContents || webContents.isDestroyed()) {
@@ -149,11 +123,31 @@ function navigateActiveAccount(action) {
     }
   } else if (action === 'reload') {
     webContents.reload();
+  } else if (action === 'login') {
+    openLogin(webContents).catch(() => webContents.loadURL(MUSE_URL));
   } else {
     return false;
   }
   sendState();
   return true;
+}
+
+async function openLogin(webContents) {
+  webContents.setZoomFactor(1);
+  if (!isMuseUrl(webContents.getURL())) {
+    await webContents.loadURL(MUSE_URL);
+    return;
+  }
+  const clicked = await webContents.executeJavaScript(`(() => {
+    const items = [...document.querySelectorAll('a, button')];
+    const target = items.find((item) => /^(log in|login|登录|登入)$/i.test((item.innerText || item.textContent || '').trim()))
+      || items.find((item) => /(log in|login|登录|登入)/i.test(item.innerText || item.textContent || ''));
+    if (!target) return false;
+    target.scrollIntoView({ block: 'center' });
+    target.click();
+    return true;
+  })()`, true);
+  if (!clicked) await webContents.loadURL(MUSE_URL);
 }
 
 function cycleAccount(step) {
@@ -172,18 +166,7 @@ function publicState() {
       avatarMode,
     })),
     activeAccountId,
-    panelOpen,
     navigation: navigationState(),
-    service: service?.status || {
-      running: false,
-      port: 8765,
-      allowControl: false,
-      confirmEachAction: false,
-      emergencyStopped: false,
-      sidecarRunning: false,
-    },
-    tailscale: tailscaleState,
-    logs,
   };
 }
 
@@ -383,6 +366,7 @@ function createAccountView(account) {
   const view = new WebContentsView({ webPreferences: secureWebPreferences(account.id) });
   view.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#202124' : '#f3f4f6');
   view.webContents.setUserAgent(browserUserAgent());
+  view.webContents.setZoomFactor(1);
   attachAccountGuards(view.webContents, account.id);
   const scheduleAvatar = () => scheduleAvatarCapture(account.id);
   view.webContents.on('did-finish-load', scheduleAvatar);
@@ -424,7 +408,7 @@ function layout() {
   if (!mainWindow || !shellView) return;
   const [width, height] = mainWindow.getContentSize();
   shellView.setBounds({ x: 0, y: 0, width, height });
-  const contentX = RAIL_WIDTH + (panelOpen ? PANEL_WIDTH : 0);
+  const contentX = RAIL_WIDTH;
   for (const [id, view] of accountViews) {
     const visible = id === activeAccountId && !modalOpen;
     view.setVisible(visible);
@@ -547,7 +531,6 @@ async function deleteAccount(id) {
   configuredSessions.delete(partitionFor(id));
   layout();
   sendState();
-  log(`已删除账号：${account.name}`);
   return true;
 }
 
@@ -612,11 +595,6 @@ function assertShellSender(event) {
   }
 }
 
-async function refreshTailscale() {
-  tailscaleState = await getTailscaleStatus(service?.status.port || 8765);
-  sendState();
-  return tailscaleState;
-}
 
 function registerIpc() {
   ipcMain.handle('app:get-state', (event) => {
@@ -633,7 +611,6 @@ function registerIpc() {
     accounts.push(account);
     createAccountView(account);
     switchAccount(account.id);
-    log(`已添加账号：${account.name}`);
     return { id: account.id, name: account.name };
   });
   ipcMain.handle('account:rename', (event, id, name) => {
@@ -679,107 +656,11 @@ function registerIpc() {
     showAccountMenu(String(id));
     return true;
   });
-  ipcMain.handle('panel:set-open', (event, open) => {
-    assertShellSender(event);
-    panelOpen = Boolean(open);
-    layout();
-    sendState();
-    if (panelOpen) refreshTailscale().catch(() => {});
-    return panelOpen;
-  });
   ipcMain.handle('modal:set-open', (event, open) => {
     assertShellSender(event);
     modalOpen = Boolean(open);
     layout();
     return modalOpen;
-  });
-
-  const serviceCall = (command, params) => async (event, value) => {
-    assertShellSender(event);
-    try {
-      const result = await service.command(command, params ? params(value) : {});
-      sendState();
-      return { ok: true, status: service.status, result: result?.status ? undefined : result };
-    } catch (error) {
-      log(error.message);
-      sendState();
-      return { ok: false, error: error.message, status: service.status };
-    }
-  };
-  ipcMain.handle('service:start', serviceCall('start'));
-  ipcMain.handle('service:stop', serviceCall('stop'));
-  ipcMain.handle('service:set-allow-control', serviceCall('set_allow_control', (value) => ({ value: Boolean(value) })));
-  ipcMain.handle('service:set-confirm', serviceCall('set_confirm', (value) => ({ value: Boolean(value) })));
-  ipcMain.handle('service:copy-token', async (event) => {
-    assertShellSender(event);
-    try {
-      const result = await service.command('copy_token');
-      if (!result.token) throw new Error('Desktop service did not return a token');
-      clipboard.writeText(result.token);
-      log('连接令牌已复制到剪贴板。');
-      return { ok: true };
-    } catch (error) {
-      log(error.message);
-      return { ok: false, error: error.message };
-    }
-  });
-  ipcMain.handle('service:rotate-token', async (event) => {
-    assertShellSender(event);
-    const confirm = await dialog.showMessageBox(mainWindow, {
-      type: 'warning',
-      title: '换新令牌',
-      message: '旧令牌会立即失效。',
-      detail: 'Muse 需要用新令牌重新连接。继续吗？',
-      buttons: ['取消', '换新令牌'],
-      defaultId: 0,
-      cancelId: 0,
-    });
-    if (confirm.response !== 1) return { ok: false, canceled: true };
-    try {
-      await service.command('rotate_token');
-      log('连接令牌已更换。');
-      sendState();
-      return { ok: true };
-    } catch (error) {
-      log(error.message);
-      return { ok: false, error: error.message };
-    }
-  });
-  ipcMain.handle('tailscale:status', async (event) => {
-    assertShellSender(event);
-    return refreshTailscale();
-  });
-  ipcMain.handle('tailscale:enable', async (event) => {
-    assertShellSender(event);
-    const port = service?.status.port || 8765;
-    let result = await enableTailscaleServe(port);
-    if (!result.ok && result.approvalUrl) {
-      shell.openExternal(result.approvalUrl);
-      log('已打开 Tailscale HTTPS 批准页面。批准后请再次点击“启用 Serve”。');
-    } else if (!result.ok && result.needsAdmin) {
-      const confirm = await dialog.showMessageBox(mainWindow, {
-        type: 'info',
-        title: '需要管理员权限',
-        message: 'Tailscale Serve 需要以管理员身份启用。',
-        detail: 'Windows 会弹出 UAC 确认。继续吗？',
-        buttons: ['取消', '以管理员身份启用'],
-        defaultId: 1,
-        cancelId: 0,
-      });
-      if (confirm.response === 1) {
-        const ok = await enableTailscaleServeAsAdmin(port);
-        result = { ok, message: ok ? 'Tailscale Serve 已启用。' : '管理员启用失败。' };
-      }
-    }
-    log(result.message);
-    await refreshTailscale();
-    return result;
-  });
-  ipcMain.handle('logs:clear', (event) => {
-    assertShellSender(event);
-    logs = [];
-    sendState();
-    return true;
   });
 }
 
@@ -844,47 +725,11 @@ function showMainWindow() {
   }
 }
 
-function setupService() {
-  service = new ServiceClient({ app, log });
-  service.on('status', sendState);
-  service.on('confirm_request', async (message) => {
-    const detail = JSON.stringify(message.arguments || {}, null, 2);
-    const result = await dialog.showMessageBox(mainWindow, {
-      type: 'warning',
-      title: '允许这次操控？',
-      message: `Muse 请求执行：${message.action}`,
-      detail,
-      buttons: ['拒绝', '允许'],
-      defaultId: 0,
-      cancelId: 0,
-    });
-    service.sendConfirmResponse(message.id, result.response === 1);
-  });
-  service.on('emergency_stop', () => {
-    log('急停已触发：操控关闭，服务停止。');
-    sendState();
-  });
-  service.startProcess();
-  service.command('status').then(sendState).catch((error) => log(error.message));
-}
-
 app.whenReady().then(() => {
   registerIpc();
   nativeTheme.on('updated', applyThemeIcon);
   createWindow();
   applyThemeIcon();
-  setupService();
-  const registered = globalShortcut.register('Control+Alt+Shift+F12', async () => {
-    try {
-      await service.command('emergency_stop');
-    } catch (error) {
-      log(error.message);
-    }
-    sendState();
-  });
-  if (!registered) log('急停快捷键注册失败，可能已被其他软件占用。');
-  refreshTailscale().catch(() => {});
-  log('应用已打开。桌面控制服务默认停止，操控默认关闭。');
   if (smokeDir) setTimeout(() => runSmokeTest().catch((error) => {
     try {
       fs.mkdirSync(smokeDir, { recursive: true });
@@ -901,16 +746,6 @@ app.on('second-instance', () => {
   }
 });
 
-app.on('before-quit', async (event) => {
-  if (!service?.child) return;
-  event.preventDefault();
-  const current = service;
-  service = null;
-  await current.shutdown().catch(() => {});
-  app.quit();
-});
-
-app.on('will-quit', () => globalShortcut.unregisterAll());
 app.on('window-all-closed', () => app.quit());
 
 
@@ -919,7 +754,7 @@ async function runSmokeTest() {
   try {
     const shellImage = await shellView.webContents.capturePage();
     fs.writeFileSync(path.join(smokeDir, 'shell.png'), shellImage.toPNG());
-  } catch (error) { log(`Smoke shell capture failed: ${error.message}`); }
+  } catch {}
   const accountView = accountViews.get(activeAccountId);
   let accountUrl = null;
   let accountTitle = null;
@@ -932,18 +767,18 @@ async function runSmokeTest() {
         'document.body ? document.body.innerText.slice(0, 300) : ""',
         true,
       );
-    } catch (error) { log(`Smoke account text failed: ${error.message}`); }
+    } catch {}
     try {
       const accountImage = await accountView.webContents.capturePage();
       fs.writeFileSync(path.join(smokeDir, 'account.png'), accountImage.toPNG());
-    } catch (error) { log(`Smoke account capture failed: ${error.message}`); }
+    } catch {}
   }
   const iconPath = themeIconPath();
   const iconLoaded = !nativeImage.createFromPath(iconPath).isEmpty();
   const httpStatus = accountHttpStatus.get(activeAccountId)?.statusCode || null;
   const accountPageOk = !(httpStatus >= 400) && !String(accountText).includes('4xx Client Error');
   const result = {
-    ok: Boolean(mainWindow && mainWindow.isVisible() && shellView && accountView && iconLoaded && accountPageOk && (process.platform !== 'win32' || service?.status.sidecarRunning)),
+    ok: Boolean(mainWindow && mainWindow.isVisible() && shellView && accountView && iconLoaded && accountPageOk),
     visible: Boolean(mainWindow?.isVisible()),
     darkMode: nativeTheme.shouldUseDarkColors,
     iconPath,
@@ -958,8 +793,6 @@ async function runSmokeTest() {
     userAgent: accountView?.webContents.getUserAgent() || null,
     accountCount: accounts.length,
     activeAccountId,
-    service: service?.status || null,
-    logs,
   };
   fs.writeFileSync(path.join(smokeDir, 'result.json'), JSON.stringify(result, null, 2));
   app.quit();

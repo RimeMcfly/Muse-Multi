@@ -11,17 +11,7 @@ contextBridge.exposeInMainWorld('desktopLink', {
   chooseAvatar: (id) => ipcRenderer.invoke('account:choose-avatar', id),
   restoreAutoAvatar: (id) => ipcRenderer.invoke('account:restore-auto-avatar', id),
   showAccountMenu: (id) => ipcRenderer.invoke('account:show-menu', id),
-  setPanelOpen: (open) => ipcRenderer.invoke('panel:set-open', open),
   setModalOpen: (open) => ipcRenderer.invoke('modal:set-open', open),
-  serviceStart: () => ipcRenderer.invoke('service:start'),
-  serviceStop: () => ipcRenderer.invoke('service:stop'),
-  serviceSetAllowControl: (value) => ipcRenderer.invoke('service:set-allow-control', value),
-  serviceSetConfirm: (value) => ipcRenderer.invoke('service:set-confirm', value),
-  serviceCopyToken: () => ipcRenderer.invoke('service:copy-token'),
-  serviceRotateToken: () => ipcRenderer.invoke('service:rotate-token'),
-  tailscaleStatus: () => ipcRenderer.invoke('tailscale:status'),
-  tailscaleEnable: () => ipcRenderer.invoke('tailscale:enable'),
-  clearLogs: () => ipcRenderer.invoke('logs:clear'),
   onState: (callback) => {
     const listener = (_event, state) => callback(state);
     ipcRenderer.on('app:state', listener);
