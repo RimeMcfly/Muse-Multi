@@ -11,6 +11,7 @@
   <aside id="rail" aria-label="Muse 账号">
     <div id="accounts"></div>
     <button id="add-account" class="rail-button add" title="添加账号" aria-label="添加账号">+</button>
+    <button id="login-account" class="login-button" title="打开当前账号的登录页">登录</button>
     <div class="rail-spacer"></div>
     <div class="rail-divider"></div>
     <button id="nav-back" class="rail-button nav" title="后退（Alt + ←）" aria-label="后退">
@@ -22,67 +23,8 @@
     <button id="nav-reload" class="rail-button nav" title="刷新当前账号（Ctrl + R）" aria-label="刷新当前账号">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"/></svg>
     </button>
-    <button id="panel-toggle" class="rail-button control" title="桌面控制" aria-label="桌面控制">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
-    </button>
   </aside>
 
-  <section id="panel" hidden aria-label="桌面控制面板">
-    <header>
-      <div>
-        <h1>桌面控制</h1>
-        <p id="service-summary">服务未启动</p>
-      </div>
-      <button id="panel-close" class="icon-button" title="关闭面板" aria-label="关闭面板">×</button>
-    </header>
-
-    <div class="card">
-      <div class="row between">
-        <span><i id="status-dot" class="dot"></i><strong id="status-text">已停止</strong></span>
-        <span id="port-text" class="muted">127.0.0.1:8765</span>
-      </div>
-      <div class="button-row">
-        <button id="service-start" class="primary">启动服务</button>
-        <button id="service-stop">停止</button>
-      </div>
-      <label class="switch-row">
-        <span>允许 Muse 操控</span>
-        <input id="allow-control" type="checkbox">
-      </label>
-      <label class="switch-row">
-        <span>每次操控前确认</span>
-        <input id="confirm-each" type="checkbox">
-      </label>
-      <p class="hint">急停：Ctrl + Alt + Shift + F12</p>
-    </div>
-
-    <div class="card">
-      <h2>连接令牌</h2>
-      <p class="hint">不要把令牌发到聊天里，只粘贴进 Muse 的安全凭据卡片。</p>
-      <div class="button-row">
-        <button id="copy-token">复制令牌</button>
-        <button id="rotate-token">换新令牌</button>
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>Tailscale Serve</h2>
-      <p id="tailscale-message" class="hint">尚未检查</p>
-      <p id="tailscale-url" class="url"></p>
-      <div class="button-row">
-        <button id="tailscale-enable" class="primary">启用 Serve</button>
-        <button id="tailscale-refresh">刷新状态</button>
-      </div>
-    </div>
-
-    <div class="card logs-card">
-      <div class="row between">
-        <h2>日志</h2>
-        <button id="clear-logs" class="small">清空</button>
-      </div>
-      <pre id="logs"></pre>
-    </div>
-  </section>
 
   <div id="modal" hidden>
     <form id="rename-form" class="modal-card">
