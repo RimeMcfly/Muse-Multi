@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Generate light and dark app icons.
+"""Generate transparent light and dark app icons.
 
 The blue hand-drawn M follows Muse's visual language. The light icon uses
-the account-list motif; the dark icon uses three overlapping avatars.
+the account-list motif; the dark icon uses three overlapping avatars. Both
+icons have transparent backgrounds so the Windows Start tile does not show a
+dark or light square behind the mark.
 """
 
 from pathlib import Path
@@ -27,33 +29,6 @@ def box(values):
 
 def lerp(a, b, t):
     return tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
-
-
-def rounded_mask(size, radius):
-    mask = Image.new("L", (size, size), 0)
-    ImageDraw.Draw(mask).rounded_rectangle(
-        (0, 0, size - 1, size - 1), radius=radius, fill=255
-    )
-    return mask
-
-
-def gradient_background(top, bottom, border):
-    size = SIZE * SCALE
-    strip = Image.new("RGBA", (1, size))
-    pixels = strip.load()
-    for y in range(size):
-        pixels[0, y] = (*lerp(top, bottom, y / (size - 1)), 255)
-    gradient = strip.resize((size, size))
-
-    image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    image.paste(gradient, (0, 0), rounded_mask(size, sc(214)))
-    ImageDraw.Draw(image).rounded_rectangle(
-        (sc(3), sc(3), sc(1021), sc(1021)),
-        radius=sc(211),
-        outline=(*border, 255),
-        width=sc(4),
-    )
-    return image
 
 
 def draw_muse_m(image):
@@ -130,7 +105,7 @@ def finish(image):
 
 
 def make_light_icon():
-    image = gradient_background((255, 255, 255), (232, 238, 246), (211, 220, 232))
+    image = Image.new("RGBA", (SIZE * SCALE, SIZE * SCALE), (0, 0, 0, 0))
     draw_muse_m(image)
 
     shadow = Image.new("RGBA", image.size, (0, 0, 0, 0))
@@ -142,7 +117,7 @@ def make_light_icon():
     ImageDraw.Draw(image).rounded_rectangle(
         box((232, 665, 792, 905)),
         radius=sc(52),
-        fill=(255, 255, 255, 248),
+        fill=(255, 255, 255, 218),
         outline=(213, 222, 234, 255),
         width=sc(4),
     )
@@ -162,7 +137,7 @@ def make_light_icon():
 
 
 def make_dark_icon():
-    image = gradient_background((34, 37, 44), (7, 8, 10), (52, 56, 66))
+    image = Image.new("RGBA", (SIZE * SCALE, SIZE * SCALE), (0, 0, 0, 0))
     draw_muse_m(image)
     outline = (10, 11, 14)
     draw_avatar(image, 418, 825, 70, (10, 132, 255), (255, 255, 255), outline)
@@ -179,6 +154,26 @@ def save_icon(image, stem):
     print(f"Wrote {png} and {ico}")
 
 
+def save_tile_assets(image):
+    """Write transparent Start-tile logos and their VisualElements manifest."""
+    for size in (150, 70):
+        logo = image.resize((size, size), Image.Resampling.LANCZOS)
+        path = BUILD / f"MuseMultiAccountDesktop-{size}.png"
+        logo.save(path)
+        print(f"Wrote {path}")
+    manifest = BUILD / "MuseMultiAccountDesktop.VisualElementsManifest.xml"
+    manifest.write_text(
+        '<Application xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">\n'
+        '  <VisualElements BackgroundColor="transparent" '
+        'ShowNameOnSquare150x150Logo="on" ForegroundText="dark" '
+        'Square150x150Logo="Assets\\MuseMultiAccountDesktop-150.png" '
+        'Square70x70Logo="Assets\\MuseMultiAccountDesktop-70.png"/>\n'
+        '</Application>\n',
+        encoding="utf-8",
+    )
+    print(f"Wrote {manifest}")
+
+
 def main():
     BUILD.mkdir(exist_ok=True)
     light = make_light_icon()
@@ -188,6 +183,7 @@ def main():
     # The executable and installer need one static icon; use the light one.
     # At runtime the window and shortcuts switch with the Windows theme.
     save_icon(light, "icon")
+    save_tile_assets(light)
 
 
 if __name__ == "__main__":
