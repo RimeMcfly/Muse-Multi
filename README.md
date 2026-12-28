@@ -20,6 +20,7 @@ The app icon has light and dark versions and follows the Windows theme.
 - Every account has its own persistent Electron session, so accounts stay signed in at the same time.
 - Click **+** to add an account, then sign in inside that account's page.
 - Right-click an avatar to rename it, choose a local avatar, restore the automatic avatar, reload, or delete the account.
+- Use the back, forward, and reload buttons at the bottom of the account rail. Shortcuts: `Ctrl+R` reload, `Alt+←/→` back/forward, `Ctrl+Tab` next account, and `Ctrl+1`–`Ctrl+9` switch accounts.
 - After sign-in, the app tries to detect the Muse avatar from the page. If detection fails, it shows an initial-letter placeholder.
 
 Account names and avatar images are stored in the app's user-data folder. Passwords are not stored by this app; sign-in state is kept by each account's Electron session.
@@ -83,6 +84,7 @@ The old Tkinter entry point was removed. `service_main.py` is now the desktop-co
 - 每个账号使用独立的持久 Electron session，可以同时登录多个 Muse 账号。
 - 点 **+** 添加账号，然后在该账号页面里登录。
 - 右键头像可以重命名、选择本地头像、恢复自动头像、重新加载或删除账号。
+- 左侧底部有后退、前进、刷新按钮。快捷键：`Ctrl+R` 刷新，`Alt+←/→` 后退/前进，`Ctrl+Tab` 切换下一个账号，`Ctrl+1`–`Ctrl+9` 按顺序切换账号。
 - 登录后会自动尝试识别 Muse 头像；识别不到时显示账号名首字。
 
 应用只保存账号名称和头像，不保存密码。登录状态保存在各账号自己的 Electron session 里。
