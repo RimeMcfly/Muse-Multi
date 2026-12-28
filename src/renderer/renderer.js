@@ -1,9 +1,14 @@
 const api = window.desktopLink;
 const accountsEl = document.querySelector('#accounts');
 const modalEl = document.querySelector('#modal');
+const modalTitle = document.querySelector('#modal-title');
+const renameForm = document.querySelector('#rename-form');
 const renameInput = document.querySelector('#rename-input');
+const renameCancel = document.querySelector('#rename-cancel');
+const loginButton = document.querySelector('#login-account');
 let state = null;
 let renamingId = null;
+let modalMode = 'rename';
 
 function initials(name) {
   return [...String(name || 'M').trim()][0]?.toUpperCase() || 'M';
@@ -56,29 +61,77 @@ async function refresh() {
   render();
 }
 
+async function showModal() {
+  modalEl.hidden = false;
+  try {
+    await api.setModalOpen(true);
+  } catch {
+    // The dialog itself is already visible; do not trap the user in it.
+  }
+  renameInput.focus();
+  renameInput.select();
+}
+
+async function openAddAccount() {
+  if (!state) return;
+  modalMode = 'add';
+  renamingId = null;
+  modalTitle.textContent = '添加账号';
+  renameInput.value = `账号 ${state.accounts.length + 1}`;
+  await showModal();
+}
+
 async function openRename(id) {
   const account = state.accounts.find((item) => item.id === id);
   if (!account) return;
+  modalMode = 'rename';
   renamingId = id;
+  modalTitle.textContent = '账号名称';
   renameInput.value = account.name;
-  modalEl.hidden = false;
-  await api.setModalOpen(true);
-  renameInput.focus();
-  renameInput.select();
+  await showModal();
 }
 
 async function closeRename() {
   modalEl.hidden = true;
   renamingId = null;
-  await api.setModalOpen(false);
+  modalMode = 'rename';
+  try {
+    await api.setModalOpen(false);
+  } catch {
+    // Closing must always work, even if the main process state update fails.
+  }
 }
 
-document.querySelector('#add-account').addEventListener('click', async () => {
-  const account = await api.addAccount();
+document.querySelector('#add-account').addEventListener('click', openAddAccount);
+renameCancel.addEventListener('click', closeRename);
+renameForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const name = renameInput.value.trim();
+  if (!name) {
+    renameInput.focus();
+    return;
+  }
+  if (modalMode === 'add') {
+    await api.addAccount(name);
+  } else if (renamingId) {
+    await api.renameAccount(renamingId, name);
+  }
   await refresh();
-  if (account?.id) openRename(account.id);
+  await closeRename();
 });
-document.querySelector('#login-account').addEventListener('click', () => api.navigateAccount('login'));
+loginButton.addEventListener('click', async () => {
+  if (loginButton.disabled) return;
+  loginButton.disabled = true;
+  loginButton.textContent = '打开中';
+  try {
+    await api.navigateAccount('login');
+  } catch {
+    // The main process falls back to reloading the Muse home page.
+  } finally {
+    loginButton.disabled = false;
+    loginButton.textContent = '登录';
+  }
+});
 document.querySelector('#nav-back').addEventListener('click', () => api.navigateAccount('back'));
 document.querySelector('#nav-forward').addEventListener('click', () => api.navigateAccount('forward'));
 document.querySelector('#nav-reload').addEventListener('click', () => api.navigateAccount('reload'));
