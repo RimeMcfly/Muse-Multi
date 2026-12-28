@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-APP_NAME = "RimeDesktopLink"
+APP_NAME = "MuseMultiAccountDesktop"
 DEFAULT_PORT = 8765
 
 

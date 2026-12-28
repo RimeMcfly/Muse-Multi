@@ -57,7 +57,7 @@ class DesktopMcpServer:
         self._httpd.daemon_threads = True
         self._thread = threading.Thread(
             target=self._httpd.serve_forever,
-            name="rime-desktop-link-http",
+            name="muse-multi-account-desktop-http",
             daemon=True,
         )
         self._thread.start()
@@ -80,7 +80,7 @@ class DesktopMcpServer:
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
-            server_version = f"RimeDesktopLink/{__version__}"
+            server_version = f"MuseMultiAccountDesktop/{__version__}"
             protocol_version = "HTTP/1.1"
 
             def log_message(self, format: str, *args: Any) -> None:
@@ -94,7 +94,7 @@ class DesktopMcpServer:
                         200,
                         {
                             "ok": True,
-                            "service": "RimeDesktopLink",
+                            "service": "MuseMultiAccountDesktop",
                             "version": __version__,
                         },
                     )
@@ -120,7 +120,7 @@ class DesktopMcpServer:
                     self._send_json(
                         401,
                         {"error": "unauthorized"},
-                        {"WWW-Authenticate": 'Bearer realm="RimeDesktopLink"'},
+                        {"WWW-Authenticate": 'Bearer realm="MuseMultiAccountDesktop"'},
                     )
                     return
                 try:
@@ -233,8 +233,8 @@ class DesktopMcpServer:
                     "protocolVersion": protocol,
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {
-                        "name": "rime-desktop-link",
-                        "title": "Rime Desktop Link",
+                        "name": "muse-multi-account-desktop",
+                        "title": "Muse Multi-Account Desktop",
                         "version": __version__,
                     },
                     "instructions": (
