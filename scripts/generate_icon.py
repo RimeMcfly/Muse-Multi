@@ -4,8 +4,10 @@
 One artwork is used everywhere — taskbar, window, desktop, Start menu,
 Start tile, executable and installer — so the tile never shows a different
 icon from the taskbar. The blue hand-drawn M follows Muse's visual
-language, with three overlapping avatars below it, on a transparent
-background so the Start tile shows no dark or light square behind the mark.
+language, above a white account-list card with three avatar rows and three
+lines, on a transparent background so the Start tile shows no dark or light
+square behind the mark. The card keeps a border and soft shadow so it stays
+readable on both light and dark backgrounds.
 """
 
 from pathlib import Path
@@ -105,13 +107,40 @@ def finish(image):
     return image.resize((SIZE, SIZE), Image.Resampling.LANCZOS)
 
 
+def draw_account_card(image):
+    """White rounded card: three small avatars, each with one line beside it."""
+    size = image.size[0]
+    card = (235, 665, 790, 905)
+    shadow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).rounded_rectangle(
+        box((card[0], card[1] + 12, card[2], card[3] + 12)),
+        radius=sc(55),
+        fill=(30, 41, 59, 70),
+    )
+    image.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(sc(14))))
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle(
+        box(card), radius=sc(55), fill=(255, 255, 255, 255),
+        outline=(203, 213, 225, 255), width=sc(4),
+    )
+    rows = [
+        (722, (4, 110, 255), (255, 255, 255), (30, 41, 59), 725),
+        (785, (125, 190, 250), (255, 255, 255), (55, 70, 90), 682),
+        (848, (203, 216, 230), (90, 105, 125), (125, 140, 160), 612),
+    ]
+    for cy, fill, silhouette, line_color, line_end in rows:
+        draw_avatar(image, 322, cy, 29, fill, silhouette)
+        ImageDraw.Draw(image).rounded_rectangle(
+            box((388, cy - 13, line_end, cy + 13)),
+            radius=sc(13),
+            fill=(*line_color, 255),
+        )
+
+
 def make_icon():
     image = Image.new("RGBA", (SIZE * SCALE, SIZE * SCALE), (0, 0, 0, 0))
     draw_muse_m(image)
-    outline = (10, 11, 14)
-    draw_avatar(image, 418, 825, 70, (10, 132, 255), (255, 255, 255), outline)
-    draw_avatar(image, 606, 825, 70, (234, 244, 255), (16, 19, 26), outline)
-    draw_avatar(image, 512, 715, 70, (169, 214, 255), (16, 19, 26), outline)
+    draw_account_card(image)
     return finish(image)
 
 
