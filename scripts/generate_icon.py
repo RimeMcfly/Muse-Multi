@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Generate transparent light and dark app icons.
+"""Generate the transparent app icon.
 
-The blue hand-drawn M follows Muse's visual language. The light icon uses
-the account-list motif; the dark icon uses three overlapping avatars. Both
-icons have transparent backgrounds so the Windows Start tile does not show a
-dark or light square behind the mark.
+One artwork is used everywhere — taskbar, window, desktop, Start menu,
+Start tile, executable and installer — so the tile never shows a different
+icon from the taskbar. The blue hand-drawn M follows Muse's visual
+language, with three overlapping avatars below it, on a transparent
+background so the Start tile shows no dark or light square behind the mark.
 """
 
 from pathlib import Path
@@ -104,39 +105,7 @@ def finish(image):
     return image.resize((SIZE, SIZE), Image.Resampling.LANCZOS)
 
 
-def make_light_icon():
-    image = Image.new("RGBA", (SIZE * SCALE, SIZE * SCALE), (0, 0, 0, 0))
-    draw_muse_m(image)
-
-    shadow = Image.new("RGBA", image.size, (0, 0, 0, 0))
-    ImageDraw.Draw(shadow).rounded_rectangle(
-        box((232, 678, 792, 918)), radius=sc(52), fill=(35, 55, 85, 58)
-    )
-    image.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(sc(14))))
-
-    ImageDraw.Draw(image).rounded_rectangle(
-        box((232, 665, 792, 905)),
-        radius=sc(52),
-        fill=(255, 255, 255, 218),
-        outline=(213, 222, 234, 255),
-        width=sc(4),
-    )
-    rows = [
-        (725, (10, 132, 255), (255, 255, 255), 330, (39, 52, 73)),
-        (785, (100, 181, 255), (255, 255, 255), 285, (59, 74, 97)),
-        (845, (199, 216, 234), (107, 122, 144), 225, (122, 135, 153)),
-    ]
-    for y, fill, silhouette, line_width, line_color in rows:
-        draw_avatar(image, 325, y, 28, fill, silhouette)
-        ImageDraw.Draw(image).rounded_rectangle(
-            box((385, y - 11, 385 + line_width, y + 11)),
-            radius=sc(11),
-            fill=(*line_color, 255),
-        )
-    return finish(image)
-
-
-def make_dark_icon():
+def make_icon():
     image = Image.new("RGBA", (SIZE * SCALE, SIZE * SCALE), (0, 0, 0, 0))
     draw_muse_m(image)
     outline = (10, 11, 14)
@@ -176,14 +145,13 @@ def save_tile_assets(image):
 
 def main():
     BUILD.mkdir(exist_ok=True)
-    light = make_light_icon()
-    dark = make_dark_icon()
-    save_icon(light, "icon-light")
-    save_icon(dark, "icon-dark")
-    # The executable and installer need one static icon; use the light one.
-    # At runtime the window and shortcuts switch with the Windows theme.
-    save_icon(light, "icon")
-    save_tile_assets(light)
+    icon = make_icon()
+    # Same artwork under every name the app and installer reference, so the
+    # taskbar, tile, shortcuts and executable always match.
+    save_icon(icon, "icon-light")
+    save_icon(icon, "icon-dark")
+    save_icon(icon, "icon")
+    save_tile_assets(icon)
 
 
 if __name__ == "__main__":
