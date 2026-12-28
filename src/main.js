@@ -8,6 +8,7 @@ const {
   globalShortcut,
   ipcMain,
   nativeImage,
+  nativeTheme,
   session,
   shell,
 } = require('electron');
@@ -47,11 +48,55 @@ let tailscaleState = {
   message: '尚未检查',
 };
 const accountViews = new Map();
+const smokeArg = process.argv.find((arg) => arg.startsWith('--smoke-test='));
+const smokeDir = smokeArg ? smokeArg.slice('--smoke-test='.length) : null;
 const configuredSessions = new Set();
 const avatarTimers = new Map();
 
 app.setName('Muse 多账号桌面版');
 if (!app.requestSingleInstanceLock()) app.quit();
+
+function themeIconPath() {
+  const stem = nativeTheme.shouldUseDarkColors ? 'icon-dark' : 'icon-light';
+  const extension = process.platform === 'win32' ? 'ico' : 'png';
+  const file = `${stem}.${extension}`;
+  return app.isPackaged
+    ? path.join(process.resourcesPath, 'icons', file)
+    : path.join(__dirname, '..', 'build', file);
+}
+
+function applyThemeIcon() {
+  const iconPath = themeIconPath();
+  const icon = nativeImage.createFromPath(iconPath);
+  if (mainWindow && !mainWindow.isDestroyed() && !icon.isEmpty()) {
+    mainWindow.setIcon(icon);
+  }
+
+  // Windows cannot theme the executable icon itself. Keep the desktop and
+  // Start menu shortcuts in sync while the app is running; they are also
+  // refreshed on every launch.
+  if (process.platform !== 'win32' || !app.isPackaged) return;
+  const shortcutName = `${app.getName()}.lnk`;
+  const shortcuts = [
+    path.join(app.getPath('desktop'), shortcutName),
+    path.join(
+      app.getPath('appData'),
+      'Microsoft',
+      'Windows',
+      'Start Menu',
+      'Programs',
+      shortcutName,
+    ),
+  ];
+  for (const shortcut of shortcuts) {
+    if (!fs.existsSync(shortcut)) continue;
+    try {
+      shell.writeShortcutLink(shortcut, 'update', { icon: iconPath, iconIndex: 0 });
+    } catch {
+      // A locked or customized shortcut should not stop the app opening.
+    }
+  }
+}
 
 function accountsPath() {
   return path.join(app.getPath('userData'), 'accounts.json');
@@ -640,12 +685,14 @@ function registerIpc() {
 
 function createWindow() {
   loadAccounts();
+  const windowIcon = nativeImage.createFromPath(themeIconPath());
   mainWindow = new BrowserWindow({
     width: 1320,
     height: 860,
     minWidth: 920,
     minHeight: 620,
     title: 'Muse 多账号桌面版',
+    ...(windowIcon.isEmpty() ? {} : { icon: windowIcon }),
     autoHideMenuBar: true,
     backgroundColor: '#17151f',
     show: false,
@@ -668,22 +715,33 @@ function createWindow() {
   shellView.webContents.on('will-navigate', (event) => event.preventDefault());
   shellView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   shellView.webContents.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  shellView.webContents.once('did-finish-load', showMainWindow);
 
   for (const account of accounts) createAccountView(account);
   layout();
   mainWindow.on('resize', layout);
   mainWindow.on('maximize', layout);
   mainWindow.on('unmaximize', layout);
-  mainWindow.once('ready-to-show', () => {
-    mainWindow.show();
-    layout();
-    switchAccount(activeAccountId);
-  });
+  mainWindow.once('ready-to-show', showMainWindow);
+  // The BrowserWindow itself has no page; its content is in child views.
+  // Do not rely only on ready-to-show, or the app can stay hidden forever.
+  setTimeout(showMainWindow, 1000);
   mainWindow.on('closed', () => {
     mainWindow = null;
     shellView = null;
     accountViews.clear();
   });
+}
+
+let mainWindowShown = false;
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!mainWindow.isVisible()) mainWindow.show();
+  layout();
+  if (!mainWindowShown) {
+    mainWindowShown = true;
+    switchAccount(activeAccountId);
+  }
 }
 
 function setupService() {
@@ -712,7 +770,9 @@ function setupService() {
 
 app.whenReady().then(() => {
   registerIpc();
+  nativeTheme.on('updated', applyThemeIcon);
   createWindow();
+  applyThemeIcon();
   setupService();
   const registered = globalShortcut.register('Control+Alt+Shift+F12', async () => {
     try {
@@ -725,11 +785,18 @@ app.whenReady().then(() => {
   if (!registered) log('急停快捷键注册失败，可能已被其他软件占用。');
   refreshTailscale().catch(() => {});
   log('应用已打开。桌面控制服务默认停止，操控默认关闭。');
+  if (smokeDir) setTimeout(() => runSmokeTest().catch((error) => {
+    try {
+      fs.mkdirSync(smokeDir, { recursive: true });
+      fs.writeFileSync(path.join(smokeDir, 'result.json'), JSON.stringify({ ok: false, error: String(error?.stack || error) }, null, 2));
+    } finally { app.quit(); }
+  }), 5000);
 });
 
 app.on('second-instance', () => {
   if (mainWindow) {
     if (mainWindow.isMinimized()) mainWindow.restore();
+    showMainWindow();
     mainWindow.focus();
   }
 });
@@ -745,3 +812,40 @@ app.on('before-quit', async (event) => {
 
 app.on('will-quit', () => globalShortcut.unregisterAll());
 app.on('window-all-closed', () => app.quit());
+
+
+async function runSmokeTest() {
+  fs.mkdirSync(smokeDir, { recursive: true });
+  try {
+    const shellImage = await shellView.webContents.capturePage();
+    fs.writeFileSync(path.join(smokeDir, 'shell.png'), shellImage.toPNG());
+  } catch (error) { log(`Smoke shell capture failed: ${error.message}`); }
+  const accountView = accountViews.get(activeAccountId);
+  let accountUrl = null;
+  if (accountView) {
+    accountUrl = accountView.webContents.getURL();
+    try {
+      const accountImage = await accountView.webContents.capturePage();
+      fs.writeFileSync(path.join(smokeDir, 'account.png'), accountImage.toPNG());
+    } catch (error) { log(`Smoke account capture failed: ${error.message}`); }
+  }
+  const iconPath = themeIconPath();
+  const iconLoaded = !nativeImage.createFromPath(iconPath).isEmpty();
+  const result = {
+    ok: Boolean(mainWindow && mainWindow.isVisible() && shellView && accountView && iconLoaded && (process.platform !== 'win32' || service?.status.sidecarRunning)),
+    visible: Boolean(mainWindow?.isVisible()),
+    darkMode: nativeTheme.shouldUseDarkColors,
+    iconPath,
+    iconLoaded,
+    title: mainWindow?.getTitle() || null,
+    bounds: mainWindow?.getBounds() || null,
+    shellUrl: shellView?.webContents.getURL() || null,
+    accountUrl,
+    accountCount: accounts.length,
+    activeAccountId,
+    service: service?.status || null,
+    logs,
+  };
+  fs.writeFileSync(path.join(smokeDir, 'result.json'), JSON.stringify(result, null, 2));
+  app.quit();
+}
