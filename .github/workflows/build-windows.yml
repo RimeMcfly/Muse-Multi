@@ -55,6 +55,34 @@ jobs:
       - name: Build NSIS installer
         run: npm run dist:win
 
+      - name: Smoke test installed app
+        shell: pwsh
+        run: |
+          $installer = Resolve-Path "release/Muse-Multi-Account-Desktop-Setup-1.0.0.exe"
+          $install = Start-Process -FilePath $installer -ArgumentList "/S" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Installer exited with $($install.ExitCode)" }
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter "MuseMultiAccountDesktop.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { throw "Installed executable was not found" }
+          $smokeDir = Join-Path $env:RUNNER_TEMP "muse-smoke"
+          New-Item -ItemType Directory -Force $smokeDir | Out-Null
+          $app = Start-Process -FilePath $exe.FullName -ArgumentList "--smoke-test=$smokeDir" -PassThru
+          if (-not $app.WaitForExit(45000)) {
+            Stop-Process -Id $app.Id -Force
+            throw "App smoke test timed out"
+          }
+          $resultPath = Join-Path $smokeDir "result.json"
+          if (-not (Test-Path $resultPath)) { throw "Smoke result was not written" }
+          Get-Content $resultPath
+          $result = Get-Content $resultPath -Raw | ConvertFrom-Json
+          if (-not $result.ok -or -not $result.visible -or -not $result.iconLoaded) { throw "App window or theme icon did not load" }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-test
+          path: ${{ runner.temp }}/muse-smoke
+          if-no-files-found: ignore
+
       - uses: actions/upload-artifact@v4
         with:
           name: Muse-Multi-Account-Desktop-Setup-1.0.0
