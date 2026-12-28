@@ -415,8 +415,14 @@ function loadAccounts() {
         .map((item) => ({
           id: item.id,
           name: String(item.name || 'Muse 账号').slice(0, 40),
-          avatarDataUrl: typeof item.avatarDataUrl === 'string' ? item.avatarDataUrl : null,
+          // Avatar detection v1 could capture a chat/space image instead of
+          // the signed-in user's profile picture. Drop those once and
+          // recapture with the stricter v2 detection.
+          avatarDataUrl: item.avatarMode === 'manual' || item.avatarVersion >= 2
+            ? (typeof item.avatarDataUrl === 'string' ? item.avatarDataUrl : null)
+            : null,
           avatarMode: item.avatarMode === 'manual' ? 'manual' : 'auto',
+          avatarVersion: 2,
           createdAt: item.createdAt || new Date().toISOString(),
           lastUsedAt: item.lastUsedAt || null,
         }));
@@ -440,6 +446,7 @@ function newAccount(name) {
     name,
     avatarDataUrl: null,
     avatarMode: 'auto',
+    avatarVersion: 2,
     createdAt: new Date().toISOString(),
     lastUsedAt: null,
   };
@@ -513,20 +520,34 @@ function configureSession(accountId) {
   );
 
   const allowed = (permission, requestingUrl, details = {}) => {
-    if (!isMuseUrl(requestingUrl)) return false;
+    const origin = details.securityOrigin || details.requestingUrl || requestingUrl || '';
+    const normalized = origin && !/^[a-z][a-z0-9+.-]*:/i.test(origin)
+      ? `https://${origin}`
+      : origin;
+    if (!isMuseUrl(normalized)) return false;
     if (permission === 'notifications' || permission === 'fullscreen') return true;
     if (permission === 'clipboard-sanitized-write' || permission === 'clipboard-read') return true;
     if (permission === 'media') {
-      const types = details.mediaTypes || [];
-      return types.every((type) => type === 'audio' || type === 'video');
+      const types = details.mediaTypes
+        || (details.mediaType ? [details.mediaType] : []);
+      return types.every((type) => ['audio', 'video', 'unknown'].includes(type));
     }
     return false;
   };
-  accountSession.setPermissionRequestHandler((_webContents, permission, callback, details) => {
-    callback(allowed(permission, details.requestingUrl || '', details));
+  accountSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    callback(allowed(
+      permission,
+      details.securityOrigin || details.requestingUrl || webContents?.getURL() || '',
+      details,
+    ));
   });
-  accountSession.setPermissionCheckHandler((_webContents, permission, requestingOrigin, details) => {
-    return allowed(permission, requestingOrigin || details?.requestingUrl || '', details || {});
+  accountSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+    return allowed(
+      permission,
+      details?.securityOrigin || details?.requestingUrl || requestingOrigin
+        || webContents?.getURL() || '',
+      details || {},
+    );
   });
   return accountSession;
 }
@@ -736,48 +757,140 @@ async function captureAvatar(id) {
   const view = accountViews.get(id);
   if (!account || !view || account.avatarMode !== 'auto' || id !== activeAccountId) return;
   if (!isMuseUrl(view.webContents.getURL())) return;
-  const rect = await view.webContents.executeJavaScript(`(() => {
-    const words = [
-      ['avatar', 100], ['profile', 90], ['account', 65], ['user', 55], ['muse', 18]
-    ];
+  const found = await view.webContents.executeJavaScript(`(() => {
+    const accountName = ${JSON.stringify(account.name)}.toLowerCase();
     const candidates = [];
     for (const img of document.images) {
       const r = img.getBoundingClientRect();
       const style = getComputedStyle(img);
       if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) continue;
-      if (r.width < 20 || r.height < 20 || r.width > 96 || r.height > 96) continue;
+      if (r.width < 22 || r.height < 22 || r.width > 80 || r.height > 80) continue;
       const ratio = r.width / r.height;
-      if (ratio < 0.72 || ratio > 1.38) continue;
+      if (ratio < 0.8 || ratio > 1.25) continue;
       if (r.bottom < 0 || r.right < 0 || r.top > innerHeight || r.left > innerWidth) continue;
+      // The signed-in user's picture lives in the sidebar, header or
+      // account footer. Chat-message and space icons sit in the centre
+      // column and must not be captured as the account avatar.
+      const inChrome = r.left < 360 || r.top < 100 || r.bottom > innerHeight - 130;
+      if (!inChrome) continue;
+
+      const ancestors = [];
+      let node = img.parentElement;
+      for (let depth = 0; node && depth < 5; depth += 1) {
+        ancestors.push(node);
+        node = node.parentElement;
+      }
+      const ancestorText = ancestors.map((el) => [
+        el.className, el.getAttribute?.('aria-label'), el.getAttribute?.('title'),
+        el.getAttribute?.('role'), el.tagName,
+      ].join(' ')).join(' ').toLowerCase();
+      const nearbyText = ancestors
+        .map((el) => (el.innerText || '').trim().toLowerCase())
+        .filter((text) => text && text.length < 80)
+        .join(' ');
       const text = [img.alt, img.title, img.getAttribute('aria-label'), img.className,
-        img.id, img.currentSrc, img.src, img.parentElement?.className,
-        img.parentElement?.getAttribute?.('aria-label')].join(' ').toLowerCase();
+        img.id, img.currentSrc, img.src].join(' ').toLowerCase();
+      if (/logo|favicon|emoji|sticker|badge|space-icon|game-icon/.test(text)) continue;
+
       let score = 0;
-      for (const [word, value] of words) if (text.includes(word)) score += value;
-      if (Math.abs(r.width - r.height) < 3) score += 12;
-      if (r.left < 320 || r.top < 90 || r.bottom > innerHeight - 90) score += 8;
-      if (r.width >= 28 && r.width <= 64) score += 10;
-      candidates.push({ score, x: r.x, y: r.y, width: r.width, height: r.height });
+      if (/avatar|profile|headshot|user[-_ ]?(photo|picture|image)/.test(text)) score += 90;
+      if (/avatar|profile|account|user/.test(ancestorText)) score += 55;
+      if (/profile|account|settings|personal|个人|账户|账号|设置|我的/.test(ancestorText)) score += 70;
+      if (accountName && nearbyText.includes(accountName)) score += 80;
+      if (/googleusercontent|fbcdn|gravatar|githubusercontent/.test(text)) score += 60;
+      if (['/avatar/', '/profile/', '/photo/', '/user/', '/avatars/', '/profiles/'].some((part) => text.includes(part))) score += 45;
+      const radius = parseFloat(style.borderRadius) || 0;
+      if (radius >= r.width * 0.38 || /rounded-full|circle|avatar/.test(String(img.className))) score += 35;
+      if (ancestors.some((el) => ['BUTTON', 'A'].includes(el.tagName) || el.getAttribute?.('role') === 'button')) score += 25;
+      if (r.bottom > innerHeight - 130 && r.left < 360) score += 35;
+      if (r.width >= 28 && r.width <= 64) score += 12;
+      if (Math.abs(r.width - r.height) < 3) score += 10;
+      candidates.push({
+        score,
+        x: r.x, y: r.y, width: r.width, height: r.height,
+        src: img.currentSrc || img.src || null,
+      });
     }
     candidates.sort((a, b) => b.score - a.score);
-    return candidates[0] && candidates[0].score >= 35 ? candidates[0] : null;
-  })()`, true);
-  if (!rect) return;
-  const image = await view.webContents.capturePage({
-    x: Math.max(0, Math.floor(rect.x)),
-    y: Math.max(0, Math.floor(rect.y)),
-    width: Math.max(1, Math.ceil(rect.width)),
-    height: Math.max(1, Math.ceil(rect.height)),
-  });
-  if (image.isEmpty()) return;
-  const dataUrl = image.resize({ width: 96, height: 96, quality: 'best' }).toDataURL();
+    const best = candidates[0] && candidates[0].score >= 70 ? candidates[0] : null;
+    if (best) {
+      // Draw the image element itself so status badges overlaid on the
+      // profile picture are not baked into the account avatar.
+      const img = [...document.images].find((item) => {
+        const r = item.getBoundingClientRect();
+        return Math.abs(r.x - best.x) < 1 && Math.abs(r.y - best.y) < 1
+          && Math.abs(r.width - best.width) < 1;
+      });
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = 128;
+        canvas.height = 128;
+        const ctx = canvas.getContext('2d');
+        const side = Math.min(img.naturalWidth, img.naturalHeight);
+        ctx.drawImage(
+          img,
+          (img.naturalWidth - side) / 2,
+          (img.naturalHeight - side) / 2,
+          side, side, 0, 0, 128, 128,
+        );
+        best.dataUrl = canvas.toDataURL('image/png');
+      } catch {}
+      return best;
+    }
+    // Fallback: a profile picture URL kept in local storage.
+    try {
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i) || '';
+        if (!/avatar|profile|photo|picture|user/i.test(key)) continue;
+        const value = String(localStorage.getItem(key) || '');
+        const url = value.split(/["'<> ]+/).find((part) => part.startsWith('https://'));
+        if (url && /avatar|profile|photo|googleusercontent|fbcdn/i.test(url)) {
+          return { score: 60, src: url, stored: true };
+        }
+      }
+    } catch {}
+    return null;
+  })()`, true).catch(() => null);
+  if (!found) return;
+
+  let dataUrl = found.dataUrl || null;
+  if (!dataUrl && found.src && /^https:/.test(found.src)) {
+    try {
+      const response = await session.fromPartition(partitionFor(id)).fetch(found.src);
+      if (response.ok) {
+        const image = nativeImage.createFromBuffer(Buffer.from(await response.arrayBuffer()));
+        if (!image.isEmpty()) {
+          const size = image.getSize();
+          const side = Math.min(size.width, size.height);
+          dataUrl = image.crop({
+            x: Math.floor((size.width - side) / 2),
+            y: Math.floor((size.height - side) / 2),
+            width: side,
+            height: side,
+          }).resize({ width: 128, height: 128, quality: 'best' }).toDataURL();
+        }
+      }
+    } catch {}
+  }
+  if (!dataUrl && found.width) {
+    const image = await view.webContents.capturePage({
+      x: Math.max(0, Math.floor(found.x)),
+      y: Math.max(0, Math.floor(found.y)),
+      width: Math.max(1, Math.ceil(found.width)),
+      height: Math.max(1, Math.ceil(found.height)),
+    });
+    if (!image.isEmpty()) {
+      dataUrl = image.resize({ width: 128, height: 128, quality: 'best' }).toDataURL();
+    }
+  }
+  if (!dataUrl) return;
+  account.avatarVersion = 2;
   if (account.avatarDataUrl !== dataUrl) {
     account.avatarDataUrl = dataUrl;
     saveAccounts();
     sendState();
   }
 }
-
 async function deleteAccount(id) {
   if (accounts.length <= 1) {
     await dialog.showMessageBox(mainWindow, {
@@ -845,6 +958,7 @@ async function chooseAvatar(id) {
   }).resize({ width: 128, height: 128, quality: 'best' });
   account.avatarDataUrl = image.toDataURL();
   account.avatarMode = 'manual';
+  account.avatarVersion = 2;
   saveAccounts();
   sendState();
   return true;
@@ -1037,6 +1151,13 @@ app.whenReady().then(() => {
   scheduleFrameThemeSync(800);
   themeSyncTimer = setInterval(() => { syncFrameTheme().catch(() => {}); }, 700);
   themeSyncTimer.unref?.();
+  const avatarTimer = setInterval(() => {
+    const account = accounts.find((item) => item.id === activeAccountId);
+    if (account && account.avatarMode === 'auto' && !account.avatarDataUrl) {
+      captureAvatar(account.id).catch(() => {});
+    }
+  }, 10000);
+  avatarTimer.unref?.();
   if (smokeDir) setTimeout(() => runSmokeTest().catch((error) => {
     try {
       fs.mkdirSync(smokeDir, { recursive: true });
@@ -1147,6 +1268,50 @@ async function runSmokeTest() {
     }
   } catch {}
 
+  let avatarOk = false;
+  let micPermissionOk = false;
+  let micPermissionState = null;
+  try {
+    if (accountView) {
+      const mic = await accountView.webContents.executeJavaScript(`(async () => {
+        let state = null;
+        try { state = (await navigator.permissions.query({ name: 'microphone' })).state; } catch {}
+        return { state, hasMediaDevices: Boolean(navigator.mediaDevices?.getUserMedia) };
+      })()`, true).catch(() => null);
+      micPermissionState = mic?.state || null;
+      micPermissionOk = Boolean(mic?.hasMediaDevices && mic?.state === 'granted');
+
+      await accountView.webContents.executeJavaScript(`(() => {
+        const dot = (color) => 'data:image/svg+xml;utf8,' + encodeURIComponent(
+          '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96">'
+          + '<circle cx="48" cy="48" r="48" fill="' + color + '"/></svg>');
+        const decoy = document.createElement('img');
+        decoy.src = dot('#d4a017');
+        decoy.alt = 'space icon';
+        decoy.style.cssText = 'position:fixed;left:60%;top:45%;width:48px;height:48px;border-radius:50%;z-index:99998';
+        document.body.appendChild(decoy);
+        const button = document.createElement('button');
+        button.setAttribute('aria-label', 'Profile account settings');
+        button.style.cssText = 'position:fixed;left:18px;bottom:18px;width:52px;height:52px;padding:0;border-radius:50%;z-index:99999;background:transparent;border:0';
+        const img = document.createElement('img');
+        img.src = dot('#3f7f5f');
+        img.alt = 'User avatar';
+        img.className = 'avatar rounded-full';
+        img.style.cssText = 'width:48px;height:48px;border-radius:50%;display:block';
+        button.appendChild(img);
+        document.body.appendChild(button);
+        return true;
+      })()`, true);
+      await delay(600);
+      await captureAvatar(activeAccountId);
+      await delay(400);
+      avatarOk = await shellView.webContents.executeJavaScript(
+        "Boolean(document.querySelector('.account.active img'))",
+        true,
+      ).catch(() => false);
+    }
+  } catch {}
+
   try {
     const shellImage = await shellView.webContents.capturePage();
     fs.writeFileSync(path.join(smokeDir, 'shell.png'), shellImage.toPNG());
@@ -1200,7 +1365,7 @@ async function runSmokeTest() {
       mainWindow && mainWindow.isVisible() && shellView && accountView
       && iconLoaded && iconTransparent && tileManifestOk
       && modalCancelOk && modalSaveOk && accountSwitchOk && loginFocusOk
-      && frameThemeOk && loginButtonAbsent && accountPageOk
+      && frameThemeOk && loginButtonAbsent && avatarOk && micPermissionOk && accountPageOk
     ),
     visible: Boolean(mainWindow?.isVisible()),
     darkMode: nativeTheme.shouldUseDarkColors,
@@ -1219,6 +1384,9 @@ async function runSmokeTest() {
     pageTheme,
     themeSource: nativeTheme.themeSource,
     loginButtonAbsent,
+    avatarOk,
+    micPermissionOk,
+    micPermissionState,
     title: mainWindow?.getTitle() || null,
     bounds: mainWindow?.getBounds() || null,
     shellUrl: shellView?.webContents.getURL() || null,
