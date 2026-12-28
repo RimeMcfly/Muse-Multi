@@ -62,7 +62,9 @@ jobs:
           if (-not $result.modalCancelOk) { throw "Add-account cancel button did not close the dialog" }
           if (-not $result.modalSaveOk) { throw "Add-account save button did not create the account" }
           if (-not $result.accountSwitchOk) { throw "Account avatar click did not switch accounts" }
-          if (-not $result.loginFocusOk) { throw "Login button did not focus the Muse login field" }
+          if (-not $result.loginFocusOk) { throw "Login field was not focused" }
+          if (-not $result.frameThemeOk) { throw "Window frame did not follow Muse dark appearance" }
+          if (-not $result.loginButtonAbsent) { throw "Login button is still present in the account rail" }
           if ($result.accountHttpStatus -ge 400) { throw "Muse page returned HTTP $($result.accountHttpStatus)" }
           if ($result.accountText -match '4xx Client Error') { throw "Muse page returned a 4xx client error" }
           if ($result.accountText -notmatch 'Log in|Sign up|登录') { throw "Login option was not visible on the Muse page" }
