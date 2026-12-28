@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+node_modules/
+build/
+dist/
+release/
+backend/*.exe
+*.spec
+config.json
+accounts.json
+logs/
+.DS_Store
