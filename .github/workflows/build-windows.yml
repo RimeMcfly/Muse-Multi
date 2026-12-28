@@ -31,7 +31,7 @@ jobs:
       - name: Build desktop service sidecar
         run: >
           python -m PyInstaller --noconfirm --clean --onefile
-          --name RimeDesktopLinkService
+          --name MuseMultiAccountDesktopService
           --distpath backend
           --workpath build/pyinstaller
           --specpath build
@@ -57,8 +57,8 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: RimeDesktopLink-Setup-1.0.0
-          path: release/RimeDesktopLink-Setup-1.0.0.exe
+          name: Muse-Multi-Account-Desktop-Setup-1.0.0
+          path: release/Muse-Multi-Account-Desktop-Setup-1.0.0.exe
           if-no-files-found: error
 
       - name: Create or update GitHub Release
@@ -68,10 +68,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view v1.0.0 >/dev/null 2>&1; then
-            gh release upload v1.0.0 release/RimeDesktopLink-Setup-1.0.0.exe --clobber
+            gh release upload v1.0.0 release/Muse-Multi-Account-Desktop-Setup-1.0.0.exe --clobber
+            gh release edit v1.0.0 \
+              --title "Muse Multi-Account Desktop 1.0.0" \
+              --notes "Muse 多账号桌面版 Windows 安装包。下载 Muse-Multi-Account-Desktop-Setup-1.0.0.exe 后双击安装。"
           else
-            gh release create v1.0.0 release/RimeDesktopLink-Setup-1.0.0.exe \
+            gh release create v1.0.0 release/Muse-Multi-Account-Desktop-Setup-1.0.0.exe \
               --target "$GITHUB_SHA" \
-              --title "Rime Desktop Link 1.0.0" \
-              --notes "Windows installer. Download RimeDesktopLink-Setup-1.0.0.exe and run it."
+              --title "Muse Multi-Account Desktop 1.0.0" \
+              --notes "Muse 多账号桌面版 Windows 安装包。下载 Muse-Multi-Account-Desktop-Setup-1.0.0.exe 后双击安装。"
           fi
