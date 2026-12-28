@@ -30,6 +30,7 @@ jobs:
 
       - name: Generate icon and check JavaScript
         run: |
+          python -m pip install pillow
           python scripts/generate_icon.py
           npm run check
 
