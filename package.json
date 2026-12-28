@@ -1,7 +1,7 @@
 {
   "author": "RimeMcfly",
   "build": {
-    "appId": "com.rime.desktoplink",
+    "appId": "com.rimemcfly.muse-multi-account-desktop",
     "asar": true,
     "directories": {
       "buildResources": "build",
@@ -9,8 +9,8 @@
     },
     "extraResources": [
       {
-        "from": "backend/RimeDesktopLinkService.exe",
-        "to": "backend/RimeDesktopLinkService.exe"
+        "from": "backend/MuseMultiAccountDesktopService.exe",
+        "to": "backend/MuseMultiAccountDesktopService.exe"
       }
     ],
     "files": [
@@ -24,11 +24,11 @@
       "deleteAppDataOnUninstall": false,
       "oneClick": true,
       "perMachine": false,
-      "shortcutName": "Rime Desktop Link"
+      "shortcutName": "Muse 多账号桌面版"
     },
-    "productName": "Rime Desktop Link",
+    "productName": "Muse 多账号桌面版",
     "win": {
-      "artifactName": "RimeDesktopLink-Setup-${version}.${ext}",
+      "artifactName": "Muse-Multi-Account-Desktop-Setup-${version}.${ext}",
       "icon": "build/icon.ico",
       "target": [
         {
@@ -47,7 +47,7 @@
   },
   "license": "MIT",
   "main": "src/main.js",
-  "name": "rime-desktop-link",
+  "name": "muse-multi-account-desktop",
   "private": true,
   "scripts": {
     "check": "node --check src/main.js && node --check src/preload.js && node --check src/service-client.js && node --check src/tailscale.js && node --check src/renderer/renderer.js",
@@ -60,7 +60,7 @@
   "version": "1.0.0",
   "repository": {
     "type": "git",
-    "url": "https://github.com/RimeMcfly/RimeDesktopLink.git"
+    "url": "https://github.com/RimeMcfly/Muse-Multi-Account-Desktop.git"
   },
-  "homepage": "https://github.com/RimeMcfly/RimeDesktopLink"
+  "homepage": "https://github.com/RimeMcfly/Muse-Multi-Account-Desktop"
 }

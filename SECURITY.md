@@ -1,6 +1,6 @@
 # Security notes
 
-Rime Desktop Link keeps several Muse accounts signed in and can optionally let Muse read and control the Windows desktop. Treat the app data and desktop-control token as sensitive.
+Muse Multi-Account Desktop keeps several Muse accounts signed in and can optionally let Muse read and control the Windows desktop. Treat the app data and desktop-control token as sensitive.
 
 ## Accounts
 
@@ -21,4 +21,4 @@ Rime Desktop Link keeps several Muse accounts signed in and can optionally let M
 - Optional per-action confirmation uses a native dialog.
 - Emergency stop: `Ctrl + Alt + Shift + F12`.
 - Run as administrator only when a target app requires it.
-- Review `%APPDATA%\RimeDesktopLink\logs\service.log` after sessions. Typed text is logged only by character count.
+- Review `%APPDATA%\MuseMultiAccountDesktop\logs\service.log` after sessions. Typed text is logged only by character count.

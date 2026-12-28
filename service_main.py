@@ -253,7 +253,7 @@ class Sidecar:
 
 def main() -> int:
     if sys.platform != "win32" and os.environ.get("RIME_DESKTOP_FAKE_BACKEND") != "1":
-        print("Rime Desktop Link service only runs on Windows.", file=sys.stderr)
+        print("Muse Multi-Account Desktop service only runs on Windows.", file=sys.stderr)
         return 2
     return Sidecar().run()
 

@@ -1,11 +1,13 @@
-# Rime Desktop Link
+# Muse Multi-Account Desktop
+
+**Muse 多账号桌面版**
 
 A Windows desktop app for using several Muse accounts side by side, with an optional local desktop-control service.
 
 ## Download and install
 
 1. Open the repository's **Releases** page.
-2. Download `RimeDesktopLink-Setup-1.0.0.exe`.
+2. Download `Muse-Multi-Account-Desktop-Setup-1.0.0.exe`.
 3. Run the installer. It installs for the current user and creates desktop and Start menu shortcuts.
 
 The installer is not code-signed yet, so Windows SmartScreen may ask for confirmation.
@@ -48,7 +50,7 @@ npm start
 Build the sidecar and installer on Windows:
 
 ```powershell
-python -m PyInstaller --noconfirm --clean --onefile --name RimeDesktopLinkService --distpath backend --workpath build/pyinstaller --specpath build --collect-all uiautomation --collect-all comtypes service_main.py
+python -m PyInstaller --noconfirm --clean --onefile --name MuseMultiAccountDesktopService --distpath backend --workpath build/pyinstaller --specpath build --collect-all uiautomation --collect-all comtypes service_main.py
 python scripts/generate_icon.py
 npm run dist:win
 ```
@@ -59,14 +61,14 @@ The old Tkinter entry point was removed. `service_main.py` is now the desktop-co
 
 ---
 
-# Rime Desktop Link（中文）
+# Muse 多账号桌面版
 
 一个 Windows 桌面应用：左侧竖排多个 Muse 账号头像，点击切换；每个账号独立登录、同时保持在线。还带一个可选的本地桌面控制服务。
 
 ## 下载安装
 
 1. 打开仓库的 **Releases** 页面。
-2. 下载 `RimeDesktopLink-Setup-1.0.0.exe`。
+2. 下载 `Muse-Multi-Account-Desktop-Setup-1.0.0.exe`。
 3. 双击安装。默认装到当前用户，并创建桌面和开始菜单快捷方式。
 
 安装包暂时没有代码签名，Windows SmartScreen 可能弹出确认。
