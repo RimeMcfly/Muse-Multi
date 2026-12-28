@@ -2,6 +2,7 @@ const {
   app,
   BrowserWindow,
   WebContentsView,
+  clipboard,
   Menu,
   dialog,
   ipcMain,
@@ -21,6 +22,9 @@ const AUTH_HOSTS = new Set([
   'login.microsoftonline.com',
   'appleid.apple.com',
   'auth.openai.com',
+  'accountscenter.facebook.com',
+  'www.facebook.com',
+  'auth.meta.com',
 ]);
 
 let mainWindow = null;
@@ -34,6 +38,7 @@ const smokeDir = smokeArg ? smokeArg.slice('--smoke-test='.length) : null;
 const configuredSessions = new Set();
 const avatarTimers = new Map();
 const accountHttpStatus = new Map();
+const loginInProgress = new Set();
 
 function browserUserAgent() {
   // Electron's default UA contains the Chinese app name and an Electron token.
@@ -63,6 +68,9 @@ function applyThemeIcon() {
   const icon = nativeImage.createFromPath(iconPath);
   if (mainWindow && !mainWindow.isDestroyed() && !icon.isEmpty()) {
     mainWindow.setIcon(icon);
+  }
+  for (const view of accountViews.values()) {
+    view.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#202124' : '#f3f4f6');
   }
 
   // Windows cannot theme the executable icon itself. Keep the desktop and
@@ -127,12 +135,19 @@ async function navigateActiveAccount(action) {
   } else if (action === 'reload') {
     webContents.reload();
   } else if (action === 'login') {
-    await Promise.race([
-      openLogin(webContents).catch(async () => {
-        try { await webContents.loadURL(MUSE_URL); } catch {}
-      }),
-      delay(8000),
-    ]);
+    if (!loginInProgress.has(webContents.id)) {
+      loginInProgress.add(webContents.id);
+      try {
+        await Promise.race([
+          openLogin(webContents).catch(async () => {
+            try { await webContents.loadURL(MUSE_URL); } catch {}
+          }),
+          delay(8000),
+        ]);
+      } finally {
+        loginInProgress.delete(webContents.id);
+      }
+    }
   } else {
     return false;
   }
@@ -146,7 +161,7 @@ async function focusLoginInput(webContents) {
       if (!el) return false;
       const rect = el.getBoundingClientRect();
       const style = getComputedStyle(el);
-      return rect.width > 0 && rect.height > 0
+      return !el.disabled && !el.readOnly && rect.width > 0 && rect.height > 0
         && style.display !== 'none' && style.visibility !== 'hidden'
         && Number(style.opacity) !== 0;
     };
@@ -193,7 +208,8 @@ async function clickVisibleLogin(webContents) {
     const visible = (el) => {
       const rect = el.getBoundingClientRect();
       const style = getComputedStyle(el);
-      return rect.width > 0 && rect.height > 0
+      return !el.disabled && el.getAttribute('aria-disabled') !== 'true'
+        && rect.width > 0 && rect.height > 0
         && rect.width < 460 && rect.height < 140
         && style.display !== 'none' && style.visibility !== 'hidden'
         && Number(style.opacity) !== 0;
@@ -361,6 +377,9 @@ function configureSession(accountId) {
   configuredSessions.add(partition);
   accountSession.setUserAgent(browserUserAgent(), 'zh-CN,zh;q=0.9,en;q=0.8');
   accountSession.setProxy({ mode: 'system' }).catch(() => {});
+  accountSession.on('will-download', (_event, item) => {
+    item.setSaveDialogOptions({ title: '保存文件', defaultPath: item.getFilename() });
+  });
   accountSession.webRequest.onCompleted(
     { urls: ['https://muse.ai/*', 'https://*.muse.ai/*'] },
     (details) => {
@@ -376,7 +395,7 @@ function configureSession(accountId) {
   const allowed = (permission, requestingUrl, details = {}) => {
     if (!isMuseUrl(requestingUrl)) return false;
     if (permission === 'notifications' || permission === 'fullscreen') return true;
-    if (permission === 'clipboard-sanitized-write') return true;
+    if (permission === 'clipboard-sanitized-write' || permission === 'clipboard-read') return true;
     if (permission === 'media') {
       const types = details.mediaTypes || [];
       return types.every((type) => type === 'audio' || type === 'video');
@@ -405,9 +424,78 @@ function secureWebPreferences(accountId) {
   };
 }
 
+
+function attachContextMenu(webContents) {
+  webContents.on('context-menu', (_event, params) => {
+    const template = [];
+    if (params.linkURL) {
+      template.push(
+        {
+          label: '打开链接',
+          click: () => {
+            if (isMuseUrl(params.linkURL) || isAuthUrl(params.linkURL)) {
+              webContents.loadURL(params.linkURL).catch(() => {});
+            } else {
+              openExternal(params.linkURL);
+            }
+          },
+        },
+        { label: '复制链接', click: () => clipboard.writeText(params.linkURL) },
+        { type: 'separator' },
+      );
+    }
+    if (params.isEditable) {
+      template.push(
+        { label: '剪切', role: 'cut', enabled: params.editFlags.canCut },
+        { label: '复制', role: 'copy', enabled: params.editFlags.canCopy },
+        { label: '粘贴', role: 'paste', enabled: params.editFlags.canPaste },
+        { type: 'separator' },
+        { label: '全选', role: 'selectAll', enabled: params.editFlags.canSelectAll },
+      );
+    } else if (params.selectionText) {
+      template.push(
+        { label: '复制', role: 'copy', enabled: params.editFlags.canCopy },
+        { label: '全选', role: 'selectAll', enabled: params.editFlags.canSelectAll },
+      );
+    }
+    if (!template.length) return;
+    Menu.buildFromTemplate(template).popup({ window: mainWindow });
+  });
+}
+
+function attachChildGuards(child, accountId) {
+  child.webContents.setUserAgent(browserUserAgent());
+  attachContextMenu(child.webContents);
+  child.webContents.on('will-navigate', (event, url) => {
+    if (isMuseUrl(url) || isAuthUrl(url)) return;
+    try {
+      if (new URL(url).protocol === 'https:') return;
+    } catch { /* fall through */ }
+    event.preventDefault();
+    openExternal(url);
+  });
+  child.webContents.setWindowOpenHandler(({ url }) => {
+    if (isMuseUrl(url) || isAuthUrl(url)) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 980,
+          height: 760,
+          autoHideMenuBar: true,
+          webPreferences: secureWebPreferences(accountId),
+        },
+      };
+    }
+    openExternal(url);
+    return { action: 'deny' };
+  });
+  child.webContents.on('did-create-window', (grandchild) => attachChildGuards(grandchild, accountId));
+}
+
 function attachAccountGuards(webContents, accountId) {
+  attachContextMenu(webContents);
   webContents.on('will-navigate', (event, url) => {
-    if (isMuseUrl(url)) return;
+    if (isMuseUrl(url) || isAuthUrl(url)) return;
     event.preventDefault();
     openExternal(url);
   });
@@ -427,32 +515,7 @@ function attachAccountGuards(webContents, accountId) {
     openExternal(url);
     return { action: 'deny' };
   });
-  webContents.on('did-create-window', (child) => {
-    child.webContents.setUserAgent(browserUserAgent());
-    child.webContents.on('will-navigate', (event, url) => {
-      if (isMuseUrl(url) || isAuthUrl(url)) return;
-      try {
-        if (new URL(url).protocol === 'https:') return;
-      } catch { /* fall through */ }
-      event.preventDefault();
-      openExternal(url);
-    });
-    child.webContents.setWindowOpenHandler(({ url }) => {
-      if (isMuseUrl(url) || isAuthUrl(url)) {
-        return {
-          action: 'allow',
-          overrideBrowserWindowOptions: {
-            width: 980,
-            height: 760,
-            autoHideMenuBar: true,
-            webPreferences: secureWebPreferences(accountId),
-          },
-        };
-      }
-      openExternal(url);
-      return { action: 'deny' };
-    });
-  });
+  webContents.on('did-create-window', (child) => attachChildGuards(child, accountId));
 }
 
 function createAccountView(account) {
@@ -466,15 +529,22 @@ function createAccountView(account) {
   view.webContents.on('did-finish-load', scheduleAvatar);
   view.webContents.on('did-navigate-in-page', scheduleAvatar);
   view.webContents.on('did-navigate', scheduleAvatar);
-  for (const eventName of ['did-start-loading', 'did-stop-loading', 'did-navigate', 'did-navigate-in-page']) {
+  for (const eventName of ['did-start-loading', 'did-stop-loading', 'did-navigate', 'did-navigate-in-page', 'did-fail-load']) {
     view.webContents.on(eventName, sendState);
   }
+  view.webContents.on('render-process-gone', () => {
+    if (!view.webContents.isDestroyed()) view.webContents.reload();
+  });
   view.webContents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
     const key = String(input.key || '');
-    if ((input.control || input.meta) && key.toLowerCase() === 'r') {
+    if (key === 'F5' || ((input.control || input.meta) && key.toLowerCase() === 'r')) {
       event.preventDefault();
-      navigateActiveAccount('reload');
+      if (input.shift) view.webContents.reloadIgnoringCache();
+      else navigateActiveAccount('reload');
+    } else if ((input.control || input.meta) && key === '0') {
+      event.preventDefault();
+      view.webContents.setZoomFactor(1);
     } else if (input.alt && key === 'ArrowLeft') {
       event.preventDefault();
       navigateActiveAccount('back');
@@ -665,7 +735,7 @@ function showAccountMenu(id) {
       label: '重命名',
       click: () => shellView.webContents.send('account:rename-request', id),
     },
-    { label: '选择本地头像', click: () => chooseAvatar(id) },
+    { label: '选择本地头像', click: () => chooseAvatar(id).catch(() => {}) },
     {
       label: '恢复自动头像',
       click: () => {
@@ -678,7 +748,7 @@ function showAccountMenu(id) {
     },
     { label: '重新加载', click: () => accountViews.get(id)?.webContents.reload() },
     { type: 'separator' },
-    { label: '删除账号', enabled: accounts.length > 1, click: () => deleteAccount(id) },
+    { label: '删除账号', enabled: accounts.length > 1, click: () => deleteAccount(id).catch(() => {}) },
   ]);
   menu.popup({ window: mainWindow });
 }
@@ -755,6 +825,7 @@ function registerIpc() {
     assertShellSender(event);
     modalOpen = Boolean(open);
     layout();
+    if (!modalOpen) accountViews.get(activeAccountId)?.webContents.focus();
     return modalOpen;
   });
 }
@@ -790,8 +861,20 @@ function createWindow() {
   mainWindow.contentView.addChildView(shellView);
   shellView.webContents.on('will-navigate', (event) => event.preventDefault());
   shellView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  attachContextMenu(shellView.webContents);
+  shellView.webContents.on('did-finish-load', () => {
+    modalOpen = false;
+    layout();
+    showMainWindow();
+    sendState();
+  });
+  shellView.webContents.on('render-process-gone', () => {
+    modalOpen = false;
+    if (!shellView.webContents.isDestroyed()) {
+      shellView.webContents.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+    }
+  });
   shellView.webContents.loadFile(path.join(__dirname, 'renderer', 'index.html'));
-  shellView.webContents.once('did-finish-load', showMainWindow);
 
   for (const account of accounts) createAccountView(account);
   layout();
@@ -846,9 +929,11 @@ app.on('window-all-closed', () => app.quit());
 
 async function runSmokeTest() {
   fs.mkdirSync(smokeDir, { recursive: true });
-  const accountView = accountViews.get(activeAccountId);
+  let accountView = accountViews.get(activeAccountId);
 
   let modalCancelOk = false;
+  let modalSaveOk = false;
+  let accountSwitchOk = false;
   let modalState = null;
   try {
     modalState = await shellView.webContents.executeJavaScript(`(async () => {
@@ -860,9 +945,25 @@ async function runSmokeTest() {
       document.querySelector('#rename-cancel').click();
       await wait(350);
       const closed = document.querySelector('#modal').hidden;
-      return { opened, title, closed };
+      const countAfterCancel = document.querySelectorAll('.account').length;
+      document.querySelector('#add-account').click();
+      await wait(350);
+      document.querySelector('#rename-input').value = '测试账号';
+      document.querySelector('#rename-save').click();
+      await wait(800);
+      const savedClosed = document.querySelector('#modal').hidden;
+      const accountNames = [...document.querySelectorAll('.account-name')].map((el) => el.textContent);
+      document.querySelector('.account').click();
+      await wait(500);
+      const activeName = document.querySelector('.account.active .account-name')?.textContent || null;
+      document.querySelector('#nav-reload').click();
+      await wait(500);
+      return { opened, title, closed, countAfterCancel, savedClosed, accountNames, activeName };
     })()`, true);
-    modalCancelOk = Boolean(modalState?.opened && modalState?.closed && modalState?.title === '添加账号');
+    modalCancelOk = Boolean(modalState?.opened && modalState?.closed && modalState?.title === '添加账号' && modalState?.countAfterCancel === 1);
+    modalSaveOk = Boolean(modalState?.savedClosed && modalState?.accountNames?.includes('测试账号'));
+    accountSwitchOk = modalState?.activeName === '账号 1';
+    accountView = accountViews.get(activeAccountId);
   } catch {}
 
   let loginFocus = null;
@@ -939,7 +1040,7 @@ async function runSmokeTest() {
     ok: Boolean(
       mainWindow && mainWindow.isVisible() && shellView && accountView
       && iconLoaded && iconTransparent && tileManifestOk
-      && modalCancelOk && loginFocusOk && accountPageOk
+      && modalCancelOk && modalSaveOk && accountSwitchOk && loginFocusOk && accountPageOk
     ),
     visible: Boolean(mainWindow?.isVisible()),
     darkMode: nativeTheme.shouldUseDarkColors,
@@ -948,6 +1049,8 @@ async function runSmokeTest() {
     iconTransparent,
     tileManifestOk,
     modalCancelOk,
+    modalSaveOk,
+    accountSwitchOk,
     modalState,
     loginFocusOk,
     loginFocus,
