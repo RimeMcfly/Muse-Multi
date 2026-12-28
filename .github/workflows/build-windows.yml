@@ -75,6 +75,8 @@ jobs:
           Get-Content $resultPath
           $result = Get-Content $resultPath -Raw | ConvertFrom-Json
           if (-not $result.ok -or -not $result.visible -or -not $result.iconLoaded) { throw "App window or theme icon did not load" }
+          if ($result.accountHttpStatus -ge 400) { throw "Muse page returned HTTP $($result.accountHttpStatus)" }
+          if ($result.accountText -match '4xx Client Error') { throw "Muse page returned a 4xx client error" }
 
       - uses: actions/upload-artifact@v4
         if: always()
