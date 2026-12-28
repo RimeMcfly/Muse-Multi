@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Muse-side client for Rime Desktop Link.
+"""Muse-side client for Muse Multi-Account Desktop.
 
 Copy this file to:
   ~/workspace/custom-connectors/custom.windows-desktop/bin/client.py
