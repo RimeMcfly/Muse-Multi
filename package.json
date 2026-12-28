@@ -1,0 +1,66 @@
+{
+  "author": "RimeMcfly",
+  "build": {
+    "appId": "com.rime.desktoplink",
+    "asar": true,
+    "directories": {
+      "buildResources": "build",
+      "output": "release"
+    },
+    "extraResources": [
+      {
+        "from": "backend/RimeDesktopLinkService.exe",
+        "to": "backend/RimeDesktopLinkService.exe"
+      }
+    ],
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "nsis": {
+      "allowToChangeInstallationDirectory": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "deleteAppDataOnUninstall": false,
+      "oneClick": true,
+      "perMachine": false,
+      "shortcutName": "Rime Desktop Link"
+    },
+    "productName": "Rime Desktop Link",
+    "win": {
+      "artifactName": "RimeDesktopLink-Setup-${version}.${ext}",
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "arch": [
+            "x64"
+          ],
+          "target": "nsis"
+        }
+      ]
+    }
+  },
+  "description": "Multi-account Muse desktop app with local desktop control for Windows",
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.1"
+  },
+  "license": "MIT",
+  "main": "src/main.js",
+  "name": "rime-desktop-link",
+  "private": true,
+  "scripts": {
+    "check": "node --check src/main.js && node --check src/preload.js && node --check src/service-client.js && node --check src/tailscale.js && node --check src/renderer/renderer.js",
+    "dist:win": "electron-builder --win nsis --x64 --publish never",
+    "icon": "python scripts/generate_icon.py",
+    "pack": "electron-builder --dir",
+    "start": "electron .",
+    "test": "npm run check && python -m unittest discover -s tests -v"
+  },
+  "version": "1.0.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/RimeMcfly/RimeDesktopLink.git"
+  },
+  "homepage": "https://github.com/RimeMcfly/RimeDesktopLink"
+}
