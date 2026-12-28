@@ -9,10 +9,6 @@
     },
     "extraResources": [
       {
-        "from": "backend/MuseMultiAccountDesktopService.exe",
-        "to": "backend/MuseMultiAccountDesktopService.exe"
-      },
-      {
         "from": "build/icon-light.ico",
         "to": "icons/icon-light.ico"
       },
@@ -49,7 +45,7 @@
       "executableName": "MuseMultiAccountDesktop"
     }
   },
-  "description": "Multi-account Muse desktop app with local desktop control for Windows",
+  "description": "Simple multi-account Muse desktop app for Windows",
   "devDependencies": {
     "electron": "^45.8.2",
     "electron-builder": "^26.18.1"
@@ -59,12 +55,12 @@
   "name": "muse-multi-account-desktop",
   "private": true,
   "scripts": {
-    "check": "node --check src/main.js && node --check src/preload.js && node --check src/service-client.js && node --check src/tailscale.js && node --check src/renderer/renderer.js",
+    "check": "node --check src/main.js && node --check src/preload.js && node --check src/renderer/renderer.js",
     "dist:win": "electron-builder --win nsis --x64 --publish never",
     "icon": "python scripts/generate_icon.py",
     "pack": "electron-builder --dir",
     "start": "electron .",
-    "test": "npm run check && python -m unittest discover -s tests -v"
+    "test": "npm run check"
   },
   "version": "1.0.0",
   "repository": {
