@@ -11,6 +11,11 @@
   <aside id="rail" aria-label="Muse 账号">
     <div id="accounts"></div>
     <button type="button" id="add-account" class="rail-button add" title="添加账号" aria-label="添加账号">+</button>
+    <button type="button" id="desktop-control" class="rail-button desktop" title="桌面控制：让 Rime 看桌面、操控鼠标键盘" aria-label="桌面控制">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6M12 16v4"/></svg>
+      <span id="desktop-dot" class="status-dot" aria-hidden="true"></span>
+      <span class="rail-label">桌面</span>
+    </button>
     <div class="rail-spacer"></div>
     <div class="rail-divider"></div>
     <button type="button" id="nav-back" class="rail-button nav" title="后退（Alt + ←）" aria-label="后退">
@@ -24,6 +29,85 @@
     </button>
   </aside>
 
+  <section id="desktop-panel" hidden aria-label="桌面控制">
+    <div class="panel-head">
+      <div>
+        <h1>桌面控制</h1>
+        <p>让 Rime 看这台电脑的桌面、读窗口内容，并操控鼠标和键盘。</p>
+      </div>
+      <button type="button" id="panel-close" class="small">关闭</button>
+    </div>
+
+    <div class="panel-card">
+      <div class="row between">
+        <strong>服务状态</strong>
+        <span id="service-status" class="badge">正在启动…</span>
+      </div>
+      <p id="service-detail" class="muted">服务只在这台电脑本机运行（127.0.0.1:8765），外面连不进来，除非你开启下面的安全通道。</p>
+      <div class="button-row">
+        <button type="button" id="restart-service" class="small">重新启动服务</button>
+      </div>
+    </div>
+
+    <div class="panel-card">
+      <label class="switch-row" for="allow-control">
+        <span>
+          <strong>允许 Rime 操控</strong>
+          <small>打开后 Rime 才能点鼠标、打字、切窗口。关掉后只能看，不能动。</small>
+        </span>
+        <input type="checkbox" id="allow-control" class="switch">
+      </label>
+      <label class="switch-row" for="confirm-each">
+        <span>
+          <strong>每次操控前确认</strong>
+          <small>每一步都先弹窗问你。默认关，Rime 干活更连贯。</small>
+        </span>
+        <input type="checkbox" id="confirm-each" class="switch">
+      </label>
+      <p class="muted">急停快捷键：<kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>F12</kbd>，按一下立刻关掉“允许操控”。</p>
+      <div class="button-row">
+        <button type="button" id="emergency-stop" class="small danger">立即急停</button>
+      </div>
+    </div>
+
+    <div class="panel-card">
+      <strong>连接信息</strong>
+      <p class="muted">令牌就是连接密码：没有它，谁都连不上这个服务。把它和下面的地址一起给 Rime，Rime 才能连过来。不要发给别人。</p>
+      <div class="button-row">
+        <button type="button" id="copy-token" class="small primary">复制连接令牌</button>
+        <button type="button" id="copy-local" class="small">复制本机地址</button>
+        <button type="button" id="rotate-token" class="small">更换令牌</button>
+      </div>
+      <p class="mono" id="local-address">http://127.0.0.1:8765/mcp</p>
+      <p class="muted" id="copy-feedback" role="status"></p>
+    </div>
+
+    <div class="panel-card">
+      <div class="row between">
+        <strong>安全通道（Tailscale）</strong>
+        <span id="tailscale-status" class="badge">检查中…</span>
+      </div>
+      <p class="muted">Tailscale 是让 Rime 从外面安全连到这台电脑的通道。只有你自己账号下的设备能进来，公网扫不到。</p>
+      <p id="tailscale-message" class="muted">正在检查 Tailscale…</p>
+      <p class="mono" id="tailscale-address" hidden></p>
+      <div class="button-row">
+        <button type="button" id="enable-tailscale" class="small primary">开启通道</button>
+        <button type="button" id="copy-tailscale" class="small" hidden>复制通道地址</button>
+        <button type="button" id="download-tailscale" class="small">下载 Tailscale</button>
+        <button type="button" id="refresh-tailscale" class="small">重新检查</button>
+      </div>
+      <ol class="steps">
+        <li>装好 Tailscale 并登录你的账号。</li>
+        <li>点“开启通道”。</li>
+        <li>把通道地址和连接令牌给 Rime。</li>
+      </ol>
+    </div>
+
+    <div class="panel-card">
+      <strong>最近动态</strong>
+      <ul id="desktop-logs" class="logs"></ul>
+    </div>
+  </section>
 
   <div id="modal" hidden>
     <form id="rename-form" class="modal-card">
