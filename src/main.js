@@ -6,12 +6,21 @@ const {
   Menu,
   dialog,
   ipcMain,
+  globalShortcut,
   nativeImage,
   nativeTheme,
+  safeStorage,
   session,
   shell,
 } = require('electron');
 const crypto = require('node:crypto');
+const { ServiceClient } = require('./service-client');
+const {
+  DOWNLOAD_URL: TAILSCALE_DOWNLOAD_URL,
+  getTailscaleStatus,
+  enableTailscaleServe,
+  enableTailscaleServeAsAdmin,
+} = require('./tailscale');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -39,6 +48,12 @@ const configuredSessions = new Set();
 const avatarTimers = new Map();
 const accountHttpStatus = new Map();
 const loginInProgress = new Set();
+let panelOpen = false;
+let desktopSettings = { allowControl: false, confirmEachAction: false };
+let desktopToken = null;
+let serviceClient = null;
+let desktopLogs = [];
+let tailscaleState = null;
 let pageTheme = null;
 let themeSyncTimer = null;
 let themeSyncInFlight = false;
@@ -397,6 +412,19 @@ function publicState() {
     })),
     activeAccountId,
     navigation: navigationState(),
+    desktop: {
+      running: Boolean(serviceClient?.status.running),
+      sidecarRunning: Boolean(serviceClient?.status.sidecarRunning),
+      port: serviceClient?.status.port || 8765,
+      allowControl: desktopSettings.allowControl,
+      confirmEachAction: desktopSettings.confirmEachAction,
+      emergencyStopped: Boolean(serviceClient?.status.emergencyStopped),
+      error: serviceClient?.status.error || null,
+      localMcpUrl: `http://127.0.0.1:${serviceClient?.status.port || 8765}/mcp`,
+      logs: desktopLogs.slice(-30),
+      tailscale: tailscaleState,
+      panelOpen,
+    },
   };
 }
 
@@ -720,7 +748,7 @@ function layout() {
   shellView.setBounds({ x: 0, y: 0, width, height });
   const contentX = RAIL_WIDTH;
   for (const [id, view] of accountViews) {
-    const visible = id === activeAccountId && !modalOpen;
+    const visible = id === activeAccountId && !modalOpen && !panelOpen;
     view.setVisible(visible);
     view.setBounds({
       x: contentX,
@@ -993,6 +1021,208 @@ function showAccountMenu(id) {
   menu.popup({ window: mainWindow });
 }
 
+
+// ---- Desktop control -----------------------------------------------------
+// The panel switch is the user's local authorization. It is persisted, the
+// emergency hotkey turns it off immediately, and the connection token is
+// encrypted at rest with safeStorage (DPAPI on Windows). The token only
+// travels to the sidecar over stdin and to the clipboard on request; it is
+// never sent to the renderer or written to logs.
+
+function desktopSettingsPath() {
+  return path.join(app.getPath('userData'), 'desktop-control.json');
+}
+
+function desktopTokenPath() {
+  return path.join(app.getPath('userData'), 'desktop-token.bin');
+}
+
+function loadDesktopSettings() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(desktopSettingsPath(), 'utf8'));
+    desktopSettings = {
+      allowControl: Boolean(parsed.allowControl),
+      confirmEachAction: Boolean(parsed.confirmEachAction),
+    };
+  } catch {
+    desktopSettings = { allowControl: false, confirmEachAction: false };
+  }
+}
+
+function saveDesktopSettings() {
+  const file = desktopSettingsPath();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temp = `${file}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify(desktopSettings, null, 2));
+  fs.renameSync(temp, file);
+}
+
+function storeDesktopToken(token) {
+  if (!safeStorage.isEncryptionAvailable()) return false;
+  const file = desktopTokenPath();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temp = `${file}.tmp`;
+  fs.writeFileSync(temp, safeStorage.encryptString(token));
+  fs.renameSync(temp, file);
+  return true;
+}
+
+function loadOrCreateDesktopToken() {
+  try {
+    const encrypted = fs.readFileSync(desktopTokenPath());
+    if (safeStorage.isEncryptionAvailable()) {
+      const token = safeStorage.decryptString(encrypted);
+      if (token && token.length >= 16) {
+        desktopToken = token;
+        return desktopToken;
+      }
+    }
+  } catch { /* create below */ }
+  desktopToken = crypto.randomBytes(32).toString('base64url');
+  if (!storeDesktopToken(desktopToken)) {
+    pushDesktopLog('系统加密不可用，连接令牌只在本次运行有效。');
+  }
+  return desktopToken;
+}
+
+function pushDesktopLog(message) {
+  const time = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  desktopLogs.push(`${time} ${String(message)}`);
+  if (desktopLogs.length > 80) desktopLogs = desktopLogs.slice(-80);
+  sendState();
+}
+
+const CONTROL_ACTION_LABELS = {
+  focus_window: '切换到某个窗口',
+  click: '点击鼠标',
+  drag: '拖拽鼠标',
+  scroll: '滚动鼠标滚轮',
+  type_text: '输入文字',
+  hotkey: '按下快捷键',
+};
+
+async function confirmControlAction(message) {
+  const label = CONTROL_ACTION_LABELS[message.action] || message.action;
+  const result = await dialog.showMessageBox(mainWindow, {
+    type: 'question',
+    title: '桌面控制确认',
+    message: `Rime 想${label}，允许吗？`,
+    detail: '你可以在桌面控制面板里关掉“每次操控前确认”。',
+    buttons: ['不允许', '允许这一次'],
+    defaultId: 0,
+    cancelId: 0,
+  }).catch(() => ({ response: 0 }));
+  serviceClient?.sendConfirmResponse(message.id, result.response === 1);
+}
+
+function startDesktopService() {
+  if (serviceClient) return serviceClient;
+  loadDesktopSettings();
+  loadOrCreateDesktopToken();
+  serviceClient = new ServiceClient({
+    app,
+    log: pushDesktopLog,
+    getInitParams: () => ({
+      token: desktopToken,
+      allow_control: desktopSettings.allowControl,
+      confirm_each_action: desktopSettings.confirmEachAction,
+    }),
+  });
+  serviceClient.on('status', () => sendState());
+  serviceClient.on('confirm_request', (message) => {
+    confirmControlAction(message).catch(() => {
+      serviceClient?.sendConfirmResponse(message.id, false);
+    });
+  });
+  serviceClient.on('emergency_stop', () => {
+    if (desktopSettings.allowControl) {
+      desktopSettings.allowControl = false;
+      saveDesktopSettings();
+    }
+    sendState();
+  });
+  serviceClient.startProcess();
+  refreshTailscale().catch(() => {});
+  return serviceClient;
+}
+
+async function setAllowControl(value) {
+  desktopSettings.allowControl = Boolean(value);
+  saveDesktopSettings();
+  sendState();
+  if (serviceClient) {
+    await serviceClient.command('set_allow_control', {
+      value: desktopSettings.allowControl,
+    }).catch(() => {});
+  }
+  sendState();
+  return desktopSettings.allowControl;
+}
+
+async function setConfirmEachAction(value) {
+  desktopSettings.confirmEachAction = Boolean(value);
+  saveDesktopSettings();
+  if (serviceClient) {
+    await serviceClient.command('set_confirm', {
+      value: desktopSettings.confirmEachAction,
+    }).catch(() => {});
+  }
+  sendState();
+  return desktopSettings.confirmEachAction;
+}
+
+async function emergencyStopDesktop() {
+  desktopSettings.allowControl = false;
+  saveDesktopSettings();
+  sendState();
+  if (serviceClient) {
+    await serviceClient.command('emergency_stop', {}).catch(() => {});
+  }
+  pushDesktopLog('急停：允许操控已关闭。');
+  sendState();
+  return true;
+}
+
+async function rotateDesktopToken() {
+  desktopToken = crypto.randomBytes(32).toString('base64url');
+  storeDesktopToken(desktopToken);
+  if (serviceClient) {
+    await serviceClient.command('set_token', { token: desktopToken }).catch(() => {});
+  }
+  pushDesktopLog('连接令牌已更换，旧令牌失效。');
+  sendState();
+  return true;
+}
+
+async function refreshTailscale() {
+  tailscaleState = await getTailscaleStatus(serviceClient?.status.port || 8765);
+  sendState();
+  return tailscaleState;
+}
+
+async function enableTailscale() {
+  const port = serviceClient?.status.port || 8765;
+  const current = await refreshTailscale();
+  if (!current.installed) {
+    shell.openExternal(TAILSCALE_DOWNLOAD_URL);
+    pushDesktopLog('已打开 Tailscale 官方下载页。装好登录后回来点“开启通道”。');
+    return { ok: false, needsInstall: true, tailscale: current };
+  }
+  let result = await enableTailscaleServe(port);
+  if (!result.ok && result.approvalUrl) {
+    shell.openExternal(result.approvalUrl);
+  } else if (!result.ok && result.needsAdmin) {
+    pushDesktopLog('开启通道需要管理员确认，请在弹出的窗口里允许。');
+    const adminOk = await enableTailscaleServeAsAdmin(port);
+    result = adminOk
+      ? { ok: true, message: '通道已开启。' }
+      : { ok: false, message: '管理员确认没有通过，通道还没开启。' };
+  }
+  pushDesktopLog(result.message);
+  const tailscale = await refreshTailscale();
+  return { ok: Boolean(result.ok || tailscale.serveEnabled), message: result.message, tailscale };
+}
+
 function assertShellSender(event) {
   if (!shellView || event.sender !== shellView.webContents) {
     throw new Error('Invalid IPC sender');
@@ -1060,6 +1290,70 @@ function registerIpc() {
     assertShellSender(event);
     showAccountMenu(String(id));
     return true;
+  });
+  ipcMain.handle('desktop:set-panel-open', (event, open) => {
+    assertShellSender(event);
+    panelOpen = Boolean(open);
+    layout();
+    if (!panelOpen) accountViews.get(activeAccountId)?.webContents.focus();
+    else refreshTailscale().catch(() => {});
+    sendState();
+    return panelOpen;
+  });
+  ipcMain.handle('desktop:set-allow-control', async (event, value) => {
+    assertShellSender(event);
+    return setAllowControl(Boolean(value));
+  });
+  ipcMain.handle('desktop:set-confirm', async (event, value) => {
+    assertShellSender(event);
+    return setConfirmEachAction(Boolean(value));
+  });
+  ipcMain.handle('desktop:emergency-stop', async (event) => {
+    assertShellSender(event);
+    return emergencyStopDesktop();
+  });
+  ipcMain.handle('desktop:copy-token', (event) => {
+    assertShellSender(event);
+    if (!desktopToken) loadOrCreateDesktopToken();
+    clipboard.writeText(desktopToken);
+    return true;
+  });
+  ipcMain.handle('desktop:copy-local-address', (event) => {
+    assertShellSender(event);
+    clipboard.writeText(`http://127.0.0.1:${serviceClient?.status.port || 8765}/mcp`);
+    return true;
+  });
+  ipcMain.handle('desktop:copy-tailscale-address', async (event) => {
+    assertShellSender(event);
+    const state = tailscaleState?.mcpUrl ? tailscaleState : await refreshTailscale();
+    if (!state?.mcpUrl) return false;
+    clipboard.writeText(state.mcpUrl);
+    return true;
+  });
+  ipcMain.handle('desktop:rotate-token', async (event) => {
+    assertShellSender(event);
+    return rotateDesktopToken();
+  });
+  ipcMain.handle('desktop:refresh-tailscale', async (event) => {
+    assertShellSender(event);
+    return refreshTailscale();
+  });
+  ipcMain.handle('desktop:enable-tailscale', async (event) => {
+    assertShellSender(event);
+    return enableTailscale();
+  });
+  ipcMain.handle('desktop:open-tailscale-download', (event) => {
+    assertShellSender(event);
+    shell.openExternal(TAILSCALE_DOWNLOAD_URL);
+    return true;
+  });
+  ipcMain.handle('desktop:restart-service', async (event) => {
+    assertShellSender(event);
+    if (!serviceClient) startDesktopService();
+    else if (!serviceClient.child) serviceClient.startProcess();
+    else await serviceClient.command('start', {}).catch(() => {});
+    sendState();
+    return Boolean(serviceClient?.status.running);
   });
   ipcMain.handle('modal:set-open', (event, open) => {
     assertShellSender(event);
@@ -1147,6 +1441,10 @@ app.whenReady().then(() => {
   registerIpc();
   nativeTheme.on('updated', applyThemeIcon);
   createWindow();
+  startDesktopService();
+  globalShortcut.register('Control+Alt+Shift+F12', () => {
+    emergencyStopDesktop().catch(() => {});
+  });
   applyThemeIcon();
   scheduleFrameThemeSync(800);
   themeSyncTimer = setInterval(() => { syncFrameTheme().catch(() => {}); }, 700);
@@ -1175,6 +1473,11 @@ app.on('second-instance', () => {
 });
 
 app.on('window-all-closed', () => app.quit());
+
+app.on('before-quit', () => {
+  globalShortcut.unregisterAll();
+  serviceClient?.shutdown().catch(() => {});
+});
 
 
 async function runSmokeTest() {
@@ -1312,6 +1615,114 @@ async function runSmokeTest() {
     }
   } catch {}
 
+
+  // Desktop-control smoke: real MCP calls against the local service with
+  // the app's own token (never written to result.json).
+  let desktopHealthOk = false;
+  let desktopToolsOk = false;
+  let desktopToolNames = [];
+  let desktopListWindowsOk = false;
+  let desktopWindowCount = null;
+  let desktopCaptureOk = false;
+  let desktopCaptureBytes = 0;
+  let desktopControlGateOk = false;
+  let desktopControlOk = false;
+  let desktopEmergencyOk = false;
+  const originalAllowControl = desktopSettings.allowControl;
+  const originalConfirm = desktopSettings.confirmEachAction;
+  try {
+    const port = serviceClient?.status.port || 8765;
+    const base = `http://127.0.0.1:${port}`;
+    for (let attempt = 0; attempt < 40 && !desktopHealthOk; attempt += 1) {
+      try {
+        const health = await fetch(`${base}/health`);
+        const body = await health.json().catch(() => null);
+        desktopHealthOk = Boolean(health.ok && body?.ok);
+      } catch { /* service still starting */ }
+      if (!desktopHealthOk) await delay(500);
+    }
+    let rpcId = 0;
+    const rpc = async (method, params = {}) => {
+      rpcId += 1;
+      const response = await fetch(`${base}/mcp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          Authorization: `Bearer ${desktopToken}`,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: rpcId, method, params }),
+      });
+      return response.json();
+    };
+    const callTool = async (name, args = {}) => {
+      const payload = await rpc('tools/call', { name, arguments: args });
+      return payload?.result || null;
+    };
+    if (desktopHealthOk) {
+      const init = await rpc('initialize', { protocolVersion: '2025-06-18' });
+      const listed = await rpc('tools/list', {});
+      desktopToolNames = (listed?.result?.tools || []).map((tool) => tool.name).sort();
+      const expectedTools = [
+        'capture_screen', 'click', 'drag', 'focus_window', 'get_status',
+        'get_ui_tree', 'hotkey', 'list_windows', 'scroll', 'type_text', 'wait',
+      ];
+      desktopToolsOk = Boolean(
+        init?.result?.protocolVersion
+        && expectedTools.every((name) => desktopToolNames.includes(name)),
+      );
+
+      const windowsResult = await callTool('list_windows', {});
+      const windows = windowsResult?.structuredContent?.windows;
+      desktopWindowCount = Array.isArray(windows) ? windows.length : null;
+      desktopListWindowsOk = Boolean(
+        windowsResult && !windowsResult.isError && Array.isArray(windows),
+      );
+
+      const capture = await callTool('capture_screen', { max_dimension: 800 });
+      const image = (capture?.content || []).find((item) => item.type === 'image');
+      const metadataText = (capture?.content || []).find((item) => item.type === 'text')?.text || '';
+      desktopCaptureBytes = image?.data ? image.data.length : 0;
+      desktopCaptureOk = Boolean(
+        capture && !capture.isError && image?.mimeType === 'image/jpeg'
+        && desktopCaptureBytes > 1000 && metadataText.includes('coordinate'),
+      );
+
+      await setConfirmEachAction(false);
+      await setAllowControl(false);
+      const gated = await callTool('click', { x: 5, y: 5 });
+      desktopControlGateOk = Boolean(gated?.isError);
+
+      await setAllowControl(true);
+      const focused = await callTool('focus_window', {
+        title_contains: 'Muse 多账号桌面版',
+      });
+      const waited = focused && !focused.isError
+        ? null
+        : await callTool('wait', { seconds: 0.1 });
+      desktopControlOk = Boolean(
+        (focused && !focused.isError) || (waited && !waited.isError),
+      );
+
+      await emergencyStopDesktop();
+      const afterStop = await callTool('click', { x: 5, y: 5 });
+      const healthAfter = await fetch(`${base}/health`)
+        .then((response) => response.json()).catch(() => null);
+      desktopEmergencyOk = Boolean(
+        !desktopSettings.allowControl
+        && afterStop?.isError
+        && healthAfter?.allow_control === false
+        && healthAfter?.emergency_stopped === true,
+      );
+    }
+  } catch {}
+  // Restore the user's saved switches; smoke must not change their choice.
+  try {
+    await setConfirmEachAction(originalConfirm);
+    await setAllowControl(originalAllowControl);
+  } catch {}
+  const desktopServiceRunning = Boolean(serviceClient?.status.running);
+
   try {
     const shellImage = await shellView.webContents.capturePage();
     fs.writeFileSync(path.join(smokeDir, 'shell.png'), shellImage.toPNG());
@@ -1350,6 +1761,7 @@ async function runSmokeTest() {
   }
 
   let iconUnifiedOk = false;
+  let iconCardOk = false;
   try {
     const iconDir = app.isPackaged
       ? path.join(process.resourcesPath, 'icons')
@@ -1357,6 +1769,27 @@ async function runSmokeTest() {
     const lightIcon = fs.readFileSync(path.join(iconDir, 'icon-light.png'));
     const darkIcon = fs.readFileSync(path.join(iconDir, 'icon-dark.png'));
     iconUnifiedOk = lightIcon.equals(darkIcon);
+    // The unified artwork is the account-list card: white card, three
+    // avatar rows with three lines. Sample card, first line and first
+    // avatar pixels so a different artwork cannot pass unnoticed.
+    if (iconLoaded) {
+      const { width, height } = icon.getSize();
+      const bitmap = icon.toBitmap(); // BGRA
+      const pixel = (x, y) => {
+        const sx = Math.floor((x / 1024) * width);
+        const sy = Math.floor((y / 1024) * height);
+        const i = (sy * width + sx) * 4;
+        return { b: bitmap[i], g: bitmap[i + 1], r: bitmap[i + 2], a: bitmap[i + 3] };
+      };
+      const card = pixel(760, 785);
+      const line = pixel(550, 722);
+      const avatar = pixel(322, 700);
+      iconCardOk = Boolean(
+        card.a > 200 && card.r > 240 && card.g > 240 && card.b > 240
+        && line.a > 200 && line.r < 80 && line.g < 90 && line.b < 110
+        && avatar.a > 200 && avatar.b > 180 && avatar.r < 90,
+      );
+    }
   } catch {}
 
   const exeDir = path.dirname(process.execPath);
@@ -1376,7 +1809,10 @@ async function runSmokeTest() {
       && iconLoaded && iconTransparent && tileManifestOk
       && modalCancelOk && modalSaveOk && accountSwitchOk && loginFocusOk
       && frameThemeOk && loginButtonAbsent && avatarOk && micPermissionOk
-      && iconUnifiedOk && accountPageOk
+      && iconUnifiedOk && iconCardOk && accountPageOk
+      && desktopHealthOk && desktopToolsOk && desktopListWindowsOk
+      && desktopCaptureOk && desktopControlGateOk && desktopControlOk
+      && desktopEmergencyOk && desktopServiceRunning
     ),
     visible: Boolean(mainWindow?.isVisible()),
     darkMode: nativeTheme.shouldUseDarkColors,
@@ -1399,6 +1835,18 @@ async function runSmokeTest() {
     micPermissionOk,
     micPermissionState,
     iconUnifiedOk,
+    iconCardOk,
+    desktopHealthOk,
+    desktopToolsOk,
+    desktopToolNames,
+    desktopListWindowsOk,
+    desktopWindowCount,
+    desktopCaptureOk,
+    desktopCaptureBytes,
+    desktopControlGateOk,
+    desktopControlOk,
+    desktopEmergencyOk,
+    desktopServiceRunning,
     title: mainWindow?.getTitle() || null,
     bounds: mainWindow?.getBounds() || null,
     shellUrl: shellView?.webContents.getURL() || null,
