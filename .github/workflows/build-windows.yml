@@ -1,0 +1,77 @@
+name: Build Windows installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ["v1.0.0"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-build.txt
+
+      - name: Test desktop service
+        run: python -m unittest discover -s tests -v
+
+      - name: Build desktop service sidecar
+        run: >
+          python -m PyInstaller --noconfirm --clean --onefile
+          --name RimeDesktopLinkService
+          --distpath backend
+          --workpath build/pyinstaller
+          --specpath build
+          --collect-all uiautomation
+          --collect-all comtypes
+          service_main.py
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install Electron dependencies
+        run: npm ci
+
+      - name: Generate icon and check JavaScript
+        run: |
+          python scripts/generate_icon.py
+          npm run check
+
+      - name: Build NSIS installer
+        run: npm run dist:win
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RimeDesktopLink-Setup-1.0.0
+          path: release/RimeDesktopLink-Setup-1.0.0.exe
+          if-no-files-found: error
+
+      - name: Create or update GitHub Release
+        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/tags/v1.0.0'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view v1.0.0 >/dev/null 2>&1; then
+            gh release upload v1.0.0 release/RimeDesktopLink-Setup-1.0.0.exe --clobber
+          else
+            gh release create v1.0.0 release/RimeDesktopLink-Setup-1.0.0.exe \
+              --target "$GITHUB_SHA" \
+              --title "Rime Desktop Link 1.0.0" \
+              --notes "Windows installer. Download RimeDesktopLink-Setup-1.0.0.exe and run it."
+          fi
