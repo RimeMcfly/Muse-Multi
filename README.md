@@ -10,7 +10,7 @@ A simple Windows app for using several Muse accounts side by side.
 2. Download `Muse-Multi-Account-Desktop-Setup-1.0.0.exe`.
 3. Run the installer.
 
-The installer is not code-signed yet, so Windows SmartScreen may ask for confirmation. The app icon has transparent light and dark versions and follows the Windows theme.
+The installer is not code-signed yet, so Windows SmartScreen may ask for confirmation. The app icon has one transparent version used by the taskbar, Start tile, shortcuts and installer alike.
 
 ## Use
 
@@ -50,7 +50,7 @@ npm run dist:win
 2. 下载 `Muse-Multi-Account-Desktop-Setup-1.0.0.exe`。
 3. 双击安装。
 
-安装包暂时没有代码签名，Windows SmartScreen 可能弹出确认。应用图标有透明底的浅色和深色两种，会随 Windows 主题自动切换。
+安装包暂时没有代码签名，Windows SmartScreen 可能弹出确认。应用图标为透明底，任务栏、磁贴、快捷方式和安装包统一用同一个图标。
 
 ## 使用
 
