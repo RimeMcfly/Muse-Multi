@@ -11,6 +11,14 @@
       {
         "from": "backend/MuseMultiAccountDesktopService.exe",
         "to": "backend/MuseMultiAccountDesktopService.exe"
+      },
+      {
+        "from": "build/icon-light.ico",
+        "to": "icons/icon-light.ico"
+      },
+      {
+        "from": "build/icon-dark.ico",
+        "to": "icons/icon-dark.ico"
       }
     ],
     "files": [
@@ -37,7 +45,8 @@
           ],
           "target": "nsis"
         }
-      ]
+      ],
+      "executableName": "MuseMultiAccountDesktop"
     }
   },
   "description": "Multi-account Muse desktop app with local desktop control for Windows",

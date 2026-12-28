@@ -12,6 +12,8 @@ A Windows desktop app for using several Muse accounts side by side, with an opti
 
 The installer is not code-signed yet, so Windows SmartScreen may ask for confirmation.
 
+The app icon has light and dark versions and follows the Windows theme.
+
 ## Multiple Muse accounts
 
 - Account avatars are stacked vertically on the left. Click an avatar to switch accounts.
@@ -72,6 +74,8 @@ The old Tkinter entry point was removed. `service_main.py` is now the desktop-co
 3. 双击安装。默认装到当前用户，并创建桌面和开始菜单快捷方式。
 
 安装包暂时没有代码签名，Windows SmartScreen 可能弹出确认。
+
+应用图标有浅色和深色两种，会随 Windows 主题自动切换。
 
 ## 多账号
 
