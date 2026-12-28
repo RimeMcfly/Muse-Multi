@@ -49,7 +49,8 @@ const avatarTimers = new Map();
 const accountHttpStatus = new Map();
 const loginInProgress = new Set();
 let panelOpen = false;
-let desktopSettings = { allowControl: false, confirmEachAction: false };
+let desktopSettings = { allowControl: false, confirmEachAction: false, lastTheme: null, lastThemeSource: null };
+let initialBackgroundColor = null;
 let desktopToken = null;
 let serviceClient = null;
 let desktopLogs = [];
@@ -73,6 +74,29 @@ function browserUserAgent() {
 app.setName('Muse 多账号桌面版');
 if (!app.requestSingleInstanceLock()) app.quit();
 
+function themeBackgroundColor() {
+  return nativeTheme.shouldUseDarkColors ? '#202124' : '#f3f4f6';
+}
+
+function applyThemeBackgrounds() {
+  const color = themeBackgroundColor();
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setBackgroundColor(color);
+  if (shellView) shellView.setBackgroundColor(color);
+  for (const view of accountViews.values()) view.setBackgroundColor(color);
+  return color;
+}
+
+function applyStoredTheme() {
+  // Restore the appearance Muse had last time before any window exists,
+  // so a dark Muse does not flash a white frame while the page loads.
+  if (desktopSettings.lastThemeSource === 'system') {
+    nativeTheme.themeSource = 'system';
+  } else if (desktopSettings.lastTheme === 'dark' || desktopSettings.lastTheme === 'light') {
+    nativeTheme.themeSource = desktopSettings.lastTheme;
+  }
+  return themeBackgroundColor();
+}
+
 function themeIconPath(extension = 'png') {
   const stem = nativeTheme.shouldUseDarkColors ? 'icon-dark' : 'icon-light';
   const file = `${stem}.${extension}`;
@@ -87,9 +111,7 @@ function applyThemeIcon() {
   if (mainWindow && !mainWindow.isDestroyed() && !icon.isEmpty()) {
     mainWindow.setIcon(icon);
   }
-  for (const view of accountViews.values()) {
-    view.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#202124' : '#f3f4f6');
-  }
+  applyThemeBackgrounds();
 
   // Windows cannot theme the executable icon itself. Keep the desktop and
   // Start menu shortcuts in sync while the app is running; they are also
@@ -178,6 +200,12 @@ async function syncFrameTheme() {
     const desired = detected.stored === 'system' ? 'system' : detected.theme;
     if (!desired) return;
     pageTheme = detected.theme;
+    if (desktopSettings.lastTheme !== detected.theme
+      || desktopSettings.lastThemeSource !== desired) {
+      desktopSettings.lastTheme = detected.theme;
+      desktopSettings.lastThemeSource = desired;
+      saveDesktopSettings();
+    }
     if (nativeTheme.themeSource !== desired) {
       nativeTheme.themeSource = desired;
     }
@@ -443,14 +471,14 @@ function loadAccounts() {
         .map((item) => ({
           id: item.id,
           name: String(item.name || 'Muse 账号').slice(0, 40),
-          // Avatar detection v1 could capture a chat/space image instead of
-          // the signed-in user's profile picture. Drop those once and
-          // recapture with the stricter v2 detection.
-          avatarDataUrl: item.avatarMode === 'manual' || item.avatarVersion >= 2
+          // Earlier detection could capture a chat, space or linked-account
+          // image instead of the signed-in user's profile picture. Drop
+          // those once and recapture with the stricter v3 detection.
+          avatarDataUrl: item.avatarMode === 'manual' || item.avatarVersion >= 3
             ? (typeof item.avatarDataUrl === 'string' ? item.avatarDataUrl : null)
             : null,
           avatarMode: item.avatarMode === 'manual' ? 'manual' : 'auto',
-          avatarVersion: 2,
+          avatarVersion: 3,
           createdAt: item.createdAt || new Date().toISOString(),
           lastUsedAt: item.lastUsedAt || null,
         }));
@@ -474,7 +502,7 @@ function newAccount(name) {
     name,
     avatarDataUrl: null,
     avatarMode: 'auto',
-    avatarVersion: 2,
+    avatarVersion: 3,
     createdAt: new Date().toISOString(),
     lastUsedAt: null,
   };
@@ -690,14 +718,31 @@ function attachAccountGuards(webContents, accountId) {
 function createAccountView(account) {
   configureSession(account.id);
   const view = new WebContentsView({ webPreferences: secureWebPreferences(account.id) });
-  view.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#202124' : '#f3f4f6');
+  view.setBackgroundColor(themeBackgroundColor());
   view.webContents.setUserAgent(browserUserAgent());
   view.webContents.setZoomFactor(1);
   attachAccountGuards(view.webContents, account.id);
   const scheduleAvatar = () => scheduleAvatarCapture(account.id);
+  // Paint the page background in the stored theme before Muse's own CSS
+  // arrives, then remove the override once loading finishes.
+  let prepaintKey = null;
+  view.webContents.on('dom-ready', () => {
+    const color = themeBackgroundColor();
+    const scheme = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+    view.webContents.insertCSS(
+      `html,body{background:${color} !important;color-scheme:${scheme}}`,
+    ).then((key) => { prepaintKey = key; }).catch(() => {});
+  });
+  view.webContents.on('did-finish-load', () => {
+    if (prepaintKey) {
+      view.webContents.removeInsertedCSS(prepaintKey).catch(() => {});
+      prepaintKey = null;
+    }
+  });
   view.webContents.on('did-finish-load', scheduleAvatar);
   view.webContents.on('did-navigate-in-page', scheduleAvatar);
   view.webContents.on('did-navigate', scheduleAvatar);
+  view.webContents.on('focus', scheduleAvatar);
   for (const eventName of ['did-finish-load', 'did-navigate', 'did-navigate-in-page']) {
     view.webContents.on(eventName, () => {
       if (account.id === activeAccountId) scheduleFrameThemeSync();
@@ -761,6 +806,8 @@ function layout() {
 
 function switchAccount(id) {
   if (!accounts.some((item) => item.id === id)) return false;
+  // Clicking an account avatar always returns to the conversation.
+  panelOpen = false;
   activeAccountId = id;
   const account = accounts.find((item) => item.id === id);
   account.lastUsedAt = new Date().toISOString();
@@ -810,7 +857,7 @@ async function captureAvatar(id) {
       }
       const ancestorText = ancestors.map((el) => [
         el.className, el.getAttribute?.('aria-label'), el.getAttribute?.('title'),
-        el.getAttribute?.('role'), el.tagName,
+        el.getAttribute?.('role'), el.getAttribute?.('href'), el.tagName,
       ].join(' ')).join(' ').toLowerCase();
       const nearbyText = ancestors
         .map((el) => (el.innerText || '').trim().toLowerCase())
@@ -818,14 +865,24 @@ async function captureAvatar(id) {
         .join(' ');
       const text = [img.alt, img.title, img.getAttribute('aria-label'), img.className,
         img.id, img.currentSrc, img.src].join(' ').toLowerCase();
-      if (/logo|favicon|emoji|sticker|badge|space-icon|game-icon/.test(text)) continue;
+      // Linked-service marks (for example a GitHub octocat next to the
+      // account name) are never the user's Muse profile picture.
+      if (/github|octocat|logo|favicon|emoji|sticker|badge|space-icon|game-icon/.test(text)) continue;
+      if (/github|octocat/.test(ancestorText)) continue;
+
+      const explicitAvatar = /avatar|profile|headshot|user[-_ ]?(photo|picture|image)/.test(text);
+      const accountContext = /profile|account|settings|personal|个人|账户|账号|设置|我的/.test(ancestorText);
+      // The account name nearby is not enough on its own: a candidate must
+      // sit in an account area or be explicitly marked as an avatar.
+      // Showing the initial-letter placeholder beats capturing a wrong image.
+      if (!explicitAvatar && !accountContext) continue;
 
       let score = 0;
-      if (/avatar|profile|headshot|user[-_ ]?(photo|picture|image)/.test(text)) score += 90;
+      if (explicitAvatar) score += 90;
       if (/avatar|profile|account|user/.test(ancestorText)) score += 55;
-      if (/profile|account|settings|personal|个人|账户|账号|设置|我的/.test(ancestorText)) score += 70;
-      if (accountName && nearbyText.includes(accountName)) score += 80;
-      if (/googleusercontent|fbcdn|gravatar|githubusercontent/.test(text)) score += 60;
+      if (accountContext) score += 70;
+      if (accountName && nearbyText.includes(accountName)) score += 30;
+      if (/googleusercontent|fbcdn|gravatar/.test(text)) score += 60;
       if (['/avatar/', '/profile/', '/photo/', '/user/', '/avatars/', '/profiles/'].some((part) => text.includes(part))) score += 45;
       const radius = parseFloat(style.borderRadius) || 0;
       if (radius >= r.width * 0.38 || /rounded-full|circle|avatar/.test(String(img.className))) score += 35;
@@ -840,7 +897,7 @@ async function captureAvatar(id) {
       });
     }
     candidates.sort((a, b) => b.score - a.score);
-    const best = candidates[0] && candidates[0].score >= 70 ? candidates[0] : null;
+    const best = candidates[0] && candidates[0].score >= 90 ? candidates[0] : null;
     if (best) {
       // Draw the image element itself so status badges overlaid on the
       // profile picture are not baked into the account avatar.
@@ -872,7 +929,8 @@ async function captureAvatar(id) {
         if (!/avatar|profile|photo|picture|user/i.test(key)) continue;
         const value = String(localStorage.getItem(key) || '');
         const url = value.split(/["'<> ]+/).find((part) => part.startsWith('https://'));
-        if (url && /avatar|profile|photo|googleusercontent|fbcdn/i.test(url)) {
+        if (url && !/github|octocat|logo/i.test(url)
+          && /avatar|profile|photo|googleusercontent|fbcdn/i.test(url)) {
           return { score: 60, src: url, stored: true };
         }
       }
@@ -912,7 +970,7 @@ async function captureAvatar(id) {
     }
   }
   if (!dataUrl) return;
-  account.avatarVersion = 2;
+  account.avatarVersion = 3;
   if (account.avatarDataUrl !== dataUrl) {
     account.avatarDataUrl = dataUrl;
     saveAccounts();
@@ -986,7 +1044,7 @@ async function chooseAvatar(id) {
   }).resize({ width: 128, height: 128, quality: 'best' });
   account.avatarDataUrl = image.toDataURL();
   account.avatarMode = 'manual';
-  account.avatarVersion = 2;
+  account.avatarVersion = 3;
   saveAccounts();
   sendState();
   return true;
@@ -1009,6 +1067,7 @@ function showAccountMenu(id) {
       click: () => {
         account.avatarMode = 'auto';
         account.avatarDataUrl = null;
+        account.avatarVersion = 3;
         saveAccounts();
         sendState();
         scheduleAvatarCapture(id, 100);
@@ -1043,9 +1102,15 @@ function loadDesktopSettings() {
     desktopSettings = {
       allowControl: Boolean(parsed.allowControl),
       confirmEachAction: Boolean(parsed.confirmEachAction),
+      lastTheme: ['dark', 'light'].includes(parsed.lastTheme) ? parsed.lastTheme : null,
+      lastThemeSource: ['dark', 'light', 'system'].includes(parsed.lastThemeSource)
+        ? parsed.lastThemeSource : null,
     };
   } catch {
-    desktopSettings = { allowControl: false, confirmEachAction: false };
+    desktopSettings = {
+      allowControl: false, confirmEachAction: false,
+      lastTheme: null, lastThemeSource: null,
+    };
   }
 }
 
@@ -1281,6 +1346,7 @@ function registerIpc() {
     if (!account) return false;
     account.avatarMode = 'auto';
     account.avatarDataUrl = null;
+    account.avatarVersion = 3;
     saveAccounts();
     sendState();
     scheduleAvatarCapture(account.id, 100);
@@ -1365,17 +1431,19 @@ function registerIpc() {
 }
 
 function createWindow() {
+  loadDesktopSettings();
   loadAccounts();
+  initialBackgroundColor = applyStoredTheme();
   const windowIcon = nativeImage.createFromPath(themeIconPath());
   mainWindow = new BrowserWindow({
     width: 1320,
     height: 860,
     minWidth: 920,
     minHeight: 620,
-    title: 'Muse 多账号桌面版',
+    title: ' ',
     ...(windowIcon.isEmpty() ? {} : { icon: windowIcon }),
     autoHideMenuBar: true,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#202124' : '#f3f4f6',
+    backgroundColor: initialBackgroundColor,
     show: false,
     webPreferences: {
       nodeIntegration: false,
@@ -1392,7 +1460,14 @@ function createWindow() {
       sandbox: true,
     },
   });
+  shellView.setBackgroundColor(initialBackgroundColor);
   mainWindow.contentView.addChildView(shellView);
+  // The title bar shows only the icon; never let a page title restore text.
+  mainWindow.setTitle(' ');
+  shellView.webContents.on('page-title-updated', (event) => {
+    event.preventDefault();
+    mainWindow.setTitle(' ');
+  });
   shellView.webContents.on('will-navigate', (event) => event.preventDefault());
   shellView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   attachContextMenu(shellView.webContents);
@@ -1412,6 +1487,7 @@ function createWindow() {
 
   for (const account of accounts) createAccountView(account);
   layout();
+  mainWindow.on('focus', () => scheduleAvatarCapture(activeAccountId, 300));
   mainWindow.on('resize', layout);
   mainWindow.on('maximize', layout);
   mainWindow.on('unmaximize', layout);
@@ -1449,12 +1525,16 @@ app.whenReady().then(() => {
   scheduleFrameThemeSync(800);
   themeSyncTimer = setInterval(() => { syncFrameTheme().catch(() => {}); }, 700);
   themeSyncTimer.unref?.();
+  // Keep the rail avatar following the Muse profile picture: re-read it
+  // periodically even when one is already stored, so changing the avatar
+  // in Muse updates the rail without restarting. Manual avatars are
+  // never overwritten (captureAvatar checks avatarMode).
   const avatarTimer = setInterval(() => {
     const account = accounts.find((item) => item.id === activeAccountId);
-    if (account && account.avatarMode === 'auto' && !account.avatarDataUrl) {
+    if (account && account.avatarMode === 'auto') {
       captureAvatar(account.id).catch(() => {});
     }
-  }, 10000);
+  }, 30000);
   avatarTimer.unref?.();
   if (smokeDir) setTimeout(() => runSmokeTest().catch((error) => {
     try {
@@ -1519,6 +1599,25 @@ async function runSmokeTest() {
     accountView = accountViews.get(activeAccountId);
   } catch {}
 
+  let panelCloseAbsent = false;
+  let panelAvatarReturnOk = false;
+  try {
+    const panelState = await shellView.webContents.executeJavaScript(`(async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const closeAbsent = !document.querySelector('#panel-close');
+      document.querySelector('#desktop-control').click();
+      await wait(450);
+      const opened = !document.querySelector('#desktop-panel').hidden;
+      document.querySelector('.account').click();
+      await wait(450);
+      const returned = document.querySelector('#desktop-panel').hidden;
+      return { closeAbsent, opened, returned };
+    })()`, true);
+    panelCloseAbsent = Boolean(panelState?.closeAbsent);
+    panelAvatarReturnOk = Boolean(panelState?.opened && panelState?.returned);
+    accountView = accountViews.get(activeAccountId);
+  } catch {}
+
   let loginFocus = null;
   try {
     if (accountView) openLogin(accountView.webContents).catch(() => {});
@@ -1572,6 +1671,8 @@ async function runSmokeTest() {
   } catch {}
 
   let avatarOk = false;
+  let avatarDecoyRejected = false;
+  let avatarRefreshOk = false;
   let micPermissionOk = false;
   let micPermissionState = null;
   try {
@@ -1593,6 +1694,21 @@ async function runSmokeTest() {
         decoy.alt = 'space icon';
         decoy.style.cssText = 'position:fixed;left:60%;top:45%;width:48px;height:48px;border-radius:50%;z-index:99998';
         document.body.appendChild(decoy);
+        // Linked-account decoy: GitHub mark beside the account name in the
+        // account corner. It must never be captured as the user avatar.
+        const githubButton = document.createElement('button');
+        githubButton.setAttribute('aria-label', 'Rime GitHub account');
+        githubButton.style.cssText = 'position:fixed;left:18px;bottom:84px;width:52px;height:52px;padding:0;border-radius:50%;z-index:99999;background:transparent;border:0';
+        const githubImg = document.createElement('img');
+        githubImg.src = dot('#111111');
+        githubImg.alt = 'GitHub octocat avatar';
+        githubImg.className = 'avatar rounded-full';
+        githubImg.style.cssText = 'width:48px;height:48px;border-radius:50%;display:block';
+        githubButton.appendChild(githubImg);
+        const githubName = document.createElement('span');
+        githubName.textContent = 'Rime';
+        githubButton.appendChild(githubName);
+        document.body.appendChild(githubButton);
         const button = document.createElement('button');
         button.setAttribute('aria-label', 'Profile account settings');
         button.style.cssText = 'position:fixed;left:18px;bottom:18px;width:52px;height:52px;padding:0;border-radius:50%;z-index:99999;background:transparent;border:0';
@@ -1608,10 +1724,53 @@ async function runSmokeTest() {
       await delay(600);
       await captureAvatar(activeAccountId);
       await delay(400);
-      avatarOk = await shellView.webContents.executeJavaScript(
+      const avatarShown = await shellView.webContents.executeJavaScript(
         "Boolean(document.querySelector('.account.active img'))",
         true,
       ).catch(() => false);
+      // The captured picture must be the green profile image, not the
+      // black GitHub decoy or the gold space icon.
+      const captured = accounts.find((item) => item.id === activeAccountId)?.avatarDataUrl;
+      let avatarColorOk = false;
+      if (captured) {
+        const image = nativeImage.createFromDataURL(captured);
+        if (!image.isEmpty()) {
+          const { width, height } = image.getSize();
+          const bitmap = image.toBitmap();
+          const i = (Math.floor(height / 2) * width + Math.floor(width / 2)) * 4;
+          const [b, g, r] = [bitmap[i], bitmap[i + 1], bitmap[i + 2]];
+          avatarColorOk = g > 90 && g > r + 25 && g > b + 10;
+        }
+      }
+      avatarDecoyRejected = avatarColorOk;
+      avatarOk = Boolean(avatarShown && avatarColorOk);
+      // Change the profile picture in the page; a recapture must follow it.
+      const beforeRefresh = accounts.find((item) => item.id === activeAccountId)?.avatarDataUrl;
+      await accountView.webContents.executeJavaScript(`(() => {
+        const img = document.querySelector('button[aria-label="Profile account settings"] img');
+        if (img) {
+          img.src = 'data:image/svg+xml;utf8,' + encodeURIComponent(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96">'
+            + '<circle cx="48" cy="48" r="48" fill="#2f5fd0"/></svg>');
+        }
+        return Boolean(img);
+      })()`, true);
+      await delay(600);
+      await captureAvatar(activeAccountId);
+      await delay(300);
+      const afterRefresh = accounts.find((item) => item.id === activeAccountId)?.avatarDataUrl;
+      let refreshColorOk = false;
+      if (afterRefresh && afterRefresh !== beforeRefresh) {
+        const image = nativeImage.createFromDataURL(afterRefresh);
+        if (!image.isEmpty()) {
+          const { width, height } = image.getSize();
+          const bitmap = image.toBitmap();
+          const i = (Math.floor(height / 2) * width + Math.floor(width / 2)) * 4;
+          const [b, g, r] = [bitmap[i], bitmap[i + 1], bitmap[i + 2]];
+          refreshColorOk = b > 140 && b > r + 60 && b > g + 30;
+        }
+      }
+      avatarRefreshOk = Boolean(refreshColorOk);
     }
   } catch {}
 
@@ -1801,6 +1960,28 @@ async function runSmokeTest() {
     && fs.readFileSync(tileManifestPath, 'utf8').includes('BackgroundColor="transparent"')
   );
 
+  const windowTitleOk = !mainWindow?.getTitle()?.trim();
+  let darkStartupOk = false;
+  let startupBackground = null;
+  try {
+    // Simulate the next launch for a dark Muse: stored theme must force a
+    // dark frame/background before any page paints.
+    desktopSettings.lastTheme = 'dark';
+    desktopSettings.lastThemeSource = 'dark';
+    saveDesktopSettings();
+    startupBackground = applyStoredTheme();
+    applyThemeBackgrounds();
+    await delay(350);
+    const shellBg = await shellView.webContents.executeJavaScript(
+      "getComputedStyle(document.querySelector('#rail')).backgroundColor", true,
+    ).catch(() => null);
+    darkStartupOk = Boolean(
+      nativeTheme.shouldUseDarkColors
+      && startupBackground === '#202124'
+      && shellBg === 'rgb(36, 38, 42)',
+    );
+  } catch {}
+
   const httpStatus = accountHttpStatus.get(activeAccountId)?.statusCode || null;
   const accountPageOk = !(httpStatus >= 400) && !String(accountText).includes('4xx Client Error');
   const result = {
@@ -1808,7 +1989,10 @@ async function runSmokeTest() {
       mainWindow && mainWindow.isVisible() && shellView && accountView
       && iconLoaded && iconTransparent && tileManifestOk
       && modalCancelOk && modalSaveOk && accountSwitchOk && loginFocusOk
-      && frameThemeOk && loginButtonAbsent && avatarOk && micPermissionOk
+      && frameThemeOk && loginButtonAbsent && avatarOk && avatarDecoyRejected
+      && panelCloseAbsent && panelAvatarReturnOk && windowTitleOk && darkStartupOk
+      && avatarRefreshOk
+      && micPermissionOk
       && iconUnifiedOk && iconCardOk && accountPageOk
       && desktopHealthOk && desktopToolsOk && desktopListWindowsOk
       && desktopCaptureOk && desktopControlGateOk && desktopControlOk
@@ -1831,7 +2015,15 @@ async function runSmokeTest() {
     pageTheme,
     themeSource: nativeTheme.themeSource,
     loginButtonAbsent,
+    panelCloseAbsent,
+    panelAvatarReturnOk,
+    windowTitleOk,
+    darkStartupOk,
+    startupBackground,
+    initialBackgroundColor,
     avatarOk,
+    avatarDecoyRejected,
+    avatarRefreshOk,
     micPermissionOk,
     micPermissionState,
     iconUnifiedOk,
