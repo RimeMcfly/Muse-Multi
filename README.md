@@ -9,7 +9,7 @@ contents, and operate the mouse and keyboard when you allow it.
 ## Download and install
 
 1. Open the repository's **Releases** page.
-2. Download `Muse-Multi-Account-Desktop-Setup-1.0.0.exe`.
+2. Download `Muse-Multi-Account-Desktop-Setup-1.1.0.exe`.
 3. Run the installer.
 
 The installer is not code-signed yet, so Windows SmartScreen may ask for
@@ -21,7 +21,9 @@ and installer alike.
 
 - The window frame and account rail follow the appearance chosen in Muse settings.
 - Account avatars are stacked on the left. Click one to switch accounts.
-- Every account has its own persistent session, so accounts stay signed in at the same time.
+- Every account has its own persistent session and stays online at the same time:
+  all accounts load together and keep their live connection in the background,
+  so switching is instant — no reload, no sign-out.
 - Click **+** to add an account.
 - Right-click an avatar to rename it, choose a local avatar, restore the automatic avatar, reload, or delete the account.
 - The rail shows each account's user avatar, re-read from Muse so it follows
@@ -120,7 +122,7 @@ Muse 能看这台电脑的桌面、读窗口内容、操控鼠标和键盘。
 ## 下载安装
 
 1. 打开仓库的 **Releases** 页面。
-2. 下载 `Muse-Multi-Account-Desktop-Setup-1.0.0.exe`。
+2. 下载 `Muse-Multi-Account-Desktop-Setup-1.1.0.exe`。
 3. 双击安装。
 
 安装包暂时没有代码签名，Windows SmartScreen 可能弹出确认。应用图标是蓝色 M 加白色账号列表卡片（三行头像加三条横线），透明底，
@@ -130,7 +132,8 @@ Muse 能看这台电脑的桌面、读窗口内容、操控鼠标和键盘。
 
 - 软件边框和左侧账号栏会跟随 Muse 设置里的深色/浅色外观。
 - 左侧竖排账号头像，点头像切换账号。
-- 每个账号独立保存登录状态，可以同时登录多个 Muse 账号。
+- 每个账号独立保存登录状态，所有账号同时在线：打开软件就全部加载，后台保持
+  连接，切换瞬间完成，不刷新、不掉线。
 - 点 **+** 添加账号。
 - 右键头像可以重命名、选择本地头像、恢复自动头像、重新加载或删除账号。
 - 左侧显示每个账号的用户头像，会从 Muse 实时重读、跟着换头像更新。
