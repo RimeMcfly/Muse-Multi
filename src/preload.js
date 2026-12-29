@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('museDesktop', {
   setPanelOpen: (open) => ipcRenderer.invoke('desktop:set-panel-open', open),
   setAllowControl: (value) => ipcRenderer.invoke('desktop:set-allow-control', value),
   setConfirmEachAction: (value) => ipcRenderer.invoke('desktop:set-confirm', value),
+  setShowUserAvatar: (value) => ipcRenderer.invoke('desktop:set-show-user-avatar', value),
   emergencyStop: () => ipcRenderer.invoke('desktop:emergency-stop'),
   copyToken: () => ipcRenderer.invoke('desktop:copy-token'),
   copyLocalAddress: () => ipcRenderer.invoke('desktop:copy-local-address'),

@@ -76,7 +76,7 @@ async function getTailscaleStatus(port = 8765) {
       mcpUrl: null,
       downloadUrl: DOWNLOAD_URL,
       message: notFound
-        ? '还没装 Tailscale。装好并登录后，Rime 才能从外面安全连到这台电脑。'
+        ? '还没装 Tailscale。装好并登录后，Muse 才能从外面安全连到这台电脑。'
         : 'Tailscale 没有在运行。打开它并登录后，再点下面的按钮。',
     };
   }
@@ -100,7 +100,7 @@ async function getTailscaleStatus(port = 8765) {
     message: !connected
       ? 'Tailscale 已安装但还没登录。点托盘里的 Tailscale 图标登录，然后回来点开启。'
       : serveEnabled
-        ? '通道已开启，Rime 可以通过下面的地址连到这台电脑。'
+        ? '通道已开启，Muse 可以通过下面的地址连到这台电脑。'
         : 'Tailscale 已登录。点“开启通道”，把桌面控制服务接到这条安全通道上。',
   };
 }

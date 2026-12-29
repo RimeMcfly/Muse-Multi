@@ -49,7 +49,14 @@ const avatarTimers = new Map();
 const accountHttpStatus = new Map();
 const loginInProgress = new Set();
 let panelOpen = false;
-let desktopSettings = { allowControl: false, confirmEachAction: false, lastTheme: null, lastThemeSource: null };
+let desktopSettings = {
+  allowControl: false, confirmEachAction: false, showUserAvatar: true,
+  lastTheme: null, lastThemeSource: null,
+};
+// Three keys only, at the user's request. Registration can fail when
+// another app already owns the shortcut; that state is shown in the panel.
+const EMERGENCY_SHORTCUT = 'Control+Alt+F12';
+let emergencyShortcutRegistered = false;
 let initialBackgroundColor = null;
 let desktopToken = null;
 let serviceClient = null;
@@ -446,6 +453,9 @@ function publicState() {
       port: serviceClient?.status.port || 8765,
       allowControl: desktopSettings.allowControl,
       confirmEachAction: desktopSettings.confirmEachAction,
+      showUserAvatar: desktopSettings.showUserAvatar !== false,
+      emergencyShortcut: 'Ctrl+Alt+F12',
+      emergencyShortcutRegistered,
       emergencyStopped: Boolean(serviceClient?.status.emergencyStopped),
       error: serviceClient?.status.error || null,
       localMcpUrl: `http://127.0.0.1:${serviceClient?.status.port || 8765}/mcp`,
@@ -473,12 +483,12 @@ function loadAccounts() {
           name: String(item.name || 'Muse 账号').slice(0, 40),
           // Earlier detection could capture a chat, space or linked-account
           // image instead of the signed-in user's profile picture. Drop
-          // those once and recapture with the stricter v3 detection.
-          avatarDataUrl: item.avatarMode === 'manual' || item.avatarVersion >= 3
+          // those once and recapture with the v4 detection.
+          avatarDataUrl: item.avatarMode === 'manual' || item.avatarVersion >= 4
             ? (typeof item.avatarDataUrl === 'string' ? item.avatarDataUrl : null)
             : null,
           avatarMode: item.avatarMode === 'manual' ? 'manual' : 'auto',
-          avatarVersion: 3,
+          avatarVersion: 4,
           createdAt: item.createdAt || new Date().toISOString(),
           lastUsedAt: item.lastUsedAt || null,
         }));
@@ -502,7 +512,7 @@ function newAccount(name) {
     name,
     avatarDataUrl: null,
     avatarMode: 'auto',
-    avatarVersion: 3,
+    avatarVersion: 4,
     createdAt: new Date().toISOString(),
     lastUsedAt: null,
   };
@@ -835,91 +845,123 @@ async function captureAvatar(id) {
   const found = await view.webContents.executeJavaScript(`(() => {
     const accountName = ${JSON.stringify(account.name)}.toLowerCase();
     const candidates = [];
-    for (const img of document.images) {
-      const r = img.getBoundingClientRect();
-      const style = getComputedStyle(img);
+    // Collect <img> elements plus elements that paint the picture as a CSS
+    // background; Muse may render the profile picture either way.
+    const elements = [];
+    for (const img of document.images) elements.push({ el: img, src: img.currentSrc || img.src || null });
+    for (const el of document.querySelectorAll('button, a, [role="button"], div, span')) {
+      const bg = getComputedStyle(el).backgroundImage || '';
+      const match = bg.match(/^url\\(["']?(.+?)["']?\\)$/);
+      if (match && !match[1].startsWith('data:image/svg')) {
+        elements.push({ el, src: match[1] });
+      }
+    }
+    for (const { el, src } of elements) {
+      const r = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
       if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) continue;
-      if (r.width < 22 || r.height < 22 || r.width > 80 || r.height > 80) continue;
+      if (r.width < 20 || r.height < 20 || r.width > 96 || r.height > 96) continue;
       const ratio = r.width / r.height;
       if (ratio < 0.8 || ratio > 1.25) continue;
       if (r.bottom < 0 || r.right < 0 || r.top > innerHeight || r.left > innerWidth) continue;
-      // The signed-in user's picture lives in the sidebar, header or
-      // account footer. Chat-message and space icons sit in the centre
-      // column and must not be captured as the account avatar.
-      const inChrome = r.left < 360 || r.top < 100 || r.bottom > innerHeight - 130;
-      if (!inChrome) continue;
 
       const ancestors = [];
-      let node = img.parentElement;
-      for (let depth = 0; node && depth < 5; depth += 1) {
+      let node = el.parentElement;
+      for (let depth = 0; node && depth < 6; depth += 1) {
         ancestors.push(node);
         node = node.parentElement;
       }
-      const ancestorText = ancestors.map((el) => [
-        el.className, el.getAttribute?.('aria-label'), el.getAttribute?.('title'),
-        el.getAttribute?.('role'), el.getAttribute?.('href'), el.tagName,
-      ].join(' ')).join(' ').toLowerCase();
+      const describe = (item) => [
+        item.className, item.getAttribute?.('aria-label'), item.getAttribute?.('title'),
+        item.getAttribute?.('role'), item.getAttribute?.('href'),
+        item.getAttribute?.('data-testid'), item.tagName,
+      ].join(' ');
+      const ancestorText = ancestors.map(describe).join(' ').toLowerCase();
       const nearbyText = ancestors
-        .map((el) => (el.innerText || '').trim().toLowerCase())
+        .map((item) => (item.innerText || '').trim().toLowerCase())
         .filter((text) => text && text.length < 80)
         .join(' ');
-      const text = [img.alt, img.title, img.getAttribute('aria-label'), img.className,
-        img.id, img.currentSrc, img.src].join(' ').toLowerCase();
+      const text = [el.alt, el.title, el.getAttribute?.('aria-label'), el.className,
+        el.id, el.getAttribute?.('data-testid'), src].join(' ').toLowerCase();
       // Linked-service marks (for example a GitHub octocat next to the
-      // account name) are never the user's Muse profile picture.
+      // account name) and decorative icons are never the user's picture.
       if (/github|octocat|logo|favicon|emoji|sticker|badge|space-icon|game-icon/.test(text)) continue;
       if (/github|octocat/.test(ancestorText)) continue;
+      // Pictures inside chat messages / conversation prose belong to the
+      // conversation, not to the signed-in account.
+      if (/message|conversation|chat-bubble|markdown|prose/.test(ancestorText)) continue;
 
       const explicitAvatar = /avatar|profile|headshot|user[-_ ]?(photo|picture|image)/.test(text);
-      const accountContext = /profile|account|settings|personal|个人|账户|账号|设置|我的/.test(ancestorText);
-      // The account name nearby is not enough on its own: a candidate must
-      // sit in an account area or be explicitly marked as an avatar.
-      // Showing the initial-letter placeholder beats capturing a wrong image.
-      if (!explicitAvatar && !accountContext) continue;
+      const accountContext = /profile|account|settings|personal|个人|账户|账号|设置|我的/.test(ancestorText)
+        || /profile|account|settings|personal|个人|账户|账号|设置|我的/.test(text);
+      const knownHost = /googleusercontent|fbcdn|gravatar|cloudfront|amazonaws/.test(text);
+      const avatarPath = ['/avatar/', '/profile/', '/photo/', '/user/', '/avatars/', '/profiles/', '/picture/']
+        .some((part) => text.includes(part));
+      // Some real evidence is required; the account name nearby alone is
+      // not enough. Showing the initial-letter placeholder beats
+      // capturing a wrong image.
+      if (!explicitAvatar && !accountContext && !knownHost && !avatarPath) continue;
+
+      // The picture usually sits in the sidebar, header, top-right corner
+      // or account footer, but do not hard-exclude the rest of the page:
+      // the account menu may render elsewhere. Centre-column candidates
+      // need stronger evidence and take a penalty instead.
+      const inChrome = r.left < 360 || r.top < 120 || r.bottom > innerHeight - 130
+        || r.right > innerWidth - 160;
+      if (!inChrome && !(explicitAvatar && (accountContext || knownHost))) continue;
 
       let score = 0;
       if (explicitAvatar) score += 90;
       if (/avatar|profile|account|user/.test(ancestorText)) score += 55;
       if (accountContext) score += 70;
       if (accountName && nearbyText.includes(accountName)) score += 30;
-      if (/googleusercontent|fbcdn|gravatar/.test(text)) score += 60;
-      if (['/avatar/', '/profile/', '/photo/', '/user/', '/avatars/', '/profiles/'].some((part) => text.includes(part))) score += 45;
+      if (knownHost) score += 60;
+      if (avatarPath) score += 45;
       const radius = parseFloat(style.borderRadius) || 0;
-      if (radius >= r.width * 0.38 || /rounded-full|circle|avatar/.test(String(img.className))) score += 35;
-      if (ancestors.some((el) => ['BUTTON', 'A'].includes(el.tagName) || el.getAttribute?.('role') === 'button')) score += 25;
+      if (radius >= r.width * 0.38 || /rounded-full|circle|avatar/.test(String(el.className))) score += 35;
+      if (el.tagName === 'BUTTON' || el.tagName === 'A' || el.getAttribute?.('role') === 'button'
+        || ancestors.some((item) => ['BUTTON', 'A'].includes(item.tagName)
+          || item.getAttribute?.('role') === 'button')) score += 25;
+      if (inChrome) score += 20; else score -= 40;
       if (r.bottom > innerHeight - 130 && r.left < 360) score += 35;
-      if (r.width >= 28 && r.width <= 64) score += 12;
+      if (r.right > innerWidth - 120 && r.top < 120) score += 30;
+      if (r.width >= 24 && r.width <= 72) score += 12;
       if (Math.abs(r.width - r.height) < 3) score += 10;
       candidates.push({
         score,
         x: r.x, y: r.y, width: r.width, height: r.height,
-        src: img.currentSrc || img.src || null,
+        src: src || null,
+        isImage: el.tagName === 'IMG',
       });
     }
     candidates.sort((a, b) => b.score - a.score);
-    const best = candidates[0] && candidates[0].score >= 90 ? candidates[0] : null;
+    const best = candidates[0] && candidates[0].score >= 80 ? candidates[0] : null;
     if (best) {
-      // Draw the image element itself so status badges overlaid on the
-      // profile picture are not baked into the account avatar.
-      const img = [...document.images].find((item) => {
-        const r = item.getBoundingClientRect();
-        return Math.abs(r.x - best.x) < 1 && Math.abs(r.y - best.y) < 1
-          && Math.abs(r.width - best.width) < 1;
-      });
-      try {
-        const canvas = document.createElement('canvas');
-        canvas.width = 128;
-        canvas.height = 128;
-        const ctx = canvas.getContext('2d');
-        const side = Math.min(img.naturalWidth, img.naturalHeight);
-        ctx.drawImage(
-          img,
-          (img.naturalWidth - side) / 2,
-          (img.naturalHeight - side) / 2,
-          side, side, 0, 0, 128, 128,
-        );
-        best.dataUrl = canvas.toDataURL('image/png');
-      } catch {}
+      if (best.isImage) {
+        // Draw the image element itself so status badges overlaid on the
+        // profile picture are not baked into the account avatar.
+        const img = [...document.images].find((item) => {
+          const r = item.getBoundingClientRect();
+          return Math.abs(r.x - best.x) < 1 && Math.abs(r.y - best.y) < 1
+            && Math.abs(r.width - best.width) < 1;
+        });
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = 128;
+          canvas.height = 128;
+          const ctx = canvas.getContext('2d');
+          const side = Math.min(img.naturalWidth, img.naturalHeight);
+          if (side > 0) {
+            ctx.drawImage(
+              img,
+              (img.naturalWidth - side) / 2,
+              (img.naturalHeight - side) / 2,
+              side, side, 0, 0, 128, 128,
+            );
+            best.dataUrl = canvas.toDataURL('image/png');
+          }
+        } catch {}
+      }
       return best;
     }
     // Fallback: a profile picture URL kept in local storage.
@@ -940,6 +982,9 @@ async function captureAvatar(id) {
   if (!found) return;
 
   let dataUrl = found.dataUrl || null;
+  if (!dataUrl && found.src && found.src.startsWith('data:image/')) {
+    dataUrl = found.src;
+  }
   if (!dataUrl && found.src && /^https:/.test(found.src)) {
     try {
       const response = await session.fromPartition(partitionFor(id)).fetch(found.src);
@@ -970,7 +1015,23 @@ async function captureAvatar(id) {
     }
   }
   if (!dataUrl) return;
-  account.avatarVersion = 3;
+  // Normalize to a square PNG so the rail never stretches it.
+  try {
+    const image = nativeImage.createFromDataURL(dataUrl);
+    if (!image.isEmpty()) {
+      const size = image.getSize();
+      const side = Math.min(size.width, size.height);
+      if (side > 0 && (size.width !== side || size.height !== side || side !== 128)) {
+        dataUrl = image.crop({
+          x: Math.floor((size.width - side) / 2),
+          y: Math.floor((size.height - side) / 2),
+          width: side,
+          height: side,
+        }).resize({ width: 128, height: 128, quality: 'best' }).toDataURL();
+      }
+    }
+  } catch {}
+  account.avatarVersion = 4;
   if (account.avatarDataUrl !== dataUrl) {
     account.avatarDataUrl = dataUrl;
     saveAccounts();
@@ -1044,7 +1105,7 @@ async function chooseAvatar(id) {
   }).resize({ width: 128, height: 128, quality: 'best' });
   account.avatarDataUrl = image.toDataURL();
   account.avatarMode = 'manual';
-  account.avatarVersion = 3;
+  account.avatarVersion = 4;
   saveAccounts();
   sendState();
   return true;
@@ -1067,7 +1128,7 @@ function showAccountMenu(id) {
       click: () => {
         account.avatarMode = 'auto';
         account.avatarDataUrl = null;
-        account.avatarVersion = 3;
+        account.avatarVersion = 4;
         saveAccounts();
         sendState();
         scheduleAvatarCapture(id, 100);
@@ -1102,13 +1163,14 @@ function loadDesktopSettings() {
     desktopSettings = {
       allowControl: Boolean(parsed.allowControl),
       confirmEachAction: Boolean(parsed.confirmEachAction),
+      showUserAvatar: parsed.showUserAvatar !== false,
       lastTheme: ['dark', 'light'].includes(parsed.lastTheme) ? parsed.lastTheme : null,
       lastThemeSource: ['dark', 'light', 'system'].includes(parsed.lastThemeSource)
         ? parsed.lastThemeSource : null,
     };
   } catch {
     desktopSettings = {
-      allowControl: false, confirmEachAction: false,
+      allowControl: false, confirmEachAction: false, showUserAvatar: true,
       lastTheme: null, lastThemeSource: null,
     };
   }
@@ -1171,8 +1233,8 @@ async function confirmControlAction(message) {
   const result = await dialog.showMessageBox(mainWindow, {
     type: 'question',
     title: '桌面控制确认',
-    message: `Rime 想${label}，允许吗？`,
-    detail: '你可以在桌面控制面板里关掉“每次操控前确认”。',
+    message: `Muse 想${label}，允许吗？`,
+    detail: '每个账号的 Muse 共用同一条桌面控制通道。你可以在面板里关掉“每次操控前确认”。',
     buttons: ['不允许', '允许这一次'],
     defaultId: 0,
     cancelId: 0,
@@ -1234,6 +1296,17 @@ async function setConfirmEachAction(value) {
   }
   sendState();
   return desktopSettings.confirmEachAction;
+}
+
+function setShowUserAvatar(value) {
+  desktopSettings.showUserAvatar = Boolean(value);
+  saveDesktopSettings();
+  sendState();
+  // Turning it back on re-reads the active account's picture right away.
+  // Turning it off only changes what the rail shows; captured avatar
+  // data is kept.
+  if (desktopSettings.showUserAvatar) scheduleAvatarCapture(activeAccountId, 100);
+  return desktopSettings.showUserAvatar;
 }
 
 async function emergencyStopDesktop() {
@@ -1346,7 +1419,7 @@ function registerIpc() {
     if (!account) return false;
     account.avatarMode = 'auto';
     account.avatarDataUrl = null;
-    account.avatarVersion = 3;
+    account.avatarVersion = 4;
     saveAccounts();
     sendState();
     scheduleAvatarCapture(account.id, 100);
@@ -1373,6 +1446,10 @@ function registerIpc() {
   ipcMain.handle('desktop:set-confirm', async (event, value) => {
     assertShellSender(event);
     return setConfirmEachAction(Boolean(value));
+  });
+  ipcMain.handle('desktop:set-show-user-avatar', (event, value) => {
+    assertShellSender(event);
+    return setShowUserAvatar(Boolean(value));
   });
   ipcMain.handle('desktop:emergency-stop', async (event) => {
     assertShellSender(event);
@@ -1518,9 +1595,13 @@ app.whenReady().then(() => {
   nativeTheme.on('updated', applyThemeIcon);
   createWindow();
   startDesktopService();
-  globalShortcut.register('Control+Alt+Shift+F12', () => {
+  emergencyShortcutRegistered = globalShortcut.register(EMERGENCY_SHORTCUT, () => {
     emergencyStopDesktop().catch(() => {});
   });
+  if (!emergencyShortcutRegistered) {
+    pushDesktopLog('急停快捷键 Ctrl+Alt+F12 注册失败，可能被其他软件占用。可用面板里的“立即急停”。');
+  }
+  sendState();
   applyThemeIcon();
   scheduleFrameThemeSync(800);
   themeSyncTimer = setInterval(() => { syncFrameTheme().catch(() => {}); }, 700);
@@ -1673,6 +1754,9 @@ async function runSmokeTest() {
   let avatarOk = false;
   let avatarDecoyRejected = false;
   let avatarRefreshOk = false;
+  let avatarCornerOk = false;
+  let avatarChatDecoyRejected = false;
+  let avatarToggleOk = false;
   let micPermissionOk = false;
   let micPermissionState = null;
   try {
@@ -1697,7 +1781,7 @@ async function runSmokeTest() {
         // Linked-account decoy: GitHub mark beside the account name in the
         // account corner. It must never be captured as the user avatar.
         const githubButton = document.createElement('button');
-        githubButton.setAttribute('aria-label', 'Rime GitHub account');
+        githubButton.setAttribute('aria-label', 'Linked GitHub account');
         githubButton.style.cssText = 'position:fixed;left:18px;bottom:84px;width:52px;height:52px;padding:0;border-radius:50%;z-index:99999;background:transparent;border:0';
         const githubImg = document.createElement('img');
         githubImg.src = dot('#111111');
@@ -1706,7 +1790,7 @@ async function runSmokeTest() {
         githubImg.style.cssText = 'width:48px;height:48px;border-radius:50%;display:block';
         githubButton.appendChild(githubImg);
         const githubName = document.createElement('span');
-        githubName.textContent = 'Rime';
+        githubName.textContent = 'GitHub';
         githubButton.appendChild(githubName);
         document.body.appendChild(githubButton);
         const button = document.createElement('button');
@@ -1771,6 +1855,93 @@ async function runSmokeTest() {
         }
       }
       avatarRefreshOk = Boolean(refreshColorOk);
+
+      // The profile picture may live in the top-right corner instead of
+      // the account footer; moving it there must still be captured.
+      await accountView.webContents.executeJavaScript(`(() => {
+        const button = document.querySelector('button[aria-label="Profile account settings"]');
+        if (button) {
+          button.style.left = 'auto';
+          button.style.bottom = 'auto';
+          button.style.right = '18px';
+          button.style.top = '18px';
+          const img = button.querySelector('img');
+          if (img) {
+            img.src = 'data:image/svg+xml;utf8,' + encodeURIComponent(
+              '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96">'
+              + '<circle cx="48" cy="48" r="48" fill="#7a3fa0"/></svg>');
+          }
+        }
+        return Boolean(button);
+      })()`, true);
+      await delay(600);
+      await captureAvatar(activeAccountId);
+      await delay(300);
+      const cornerCaptured = accounts.find((item) => item.id === activeAccountId)?.avatarDataUrl;
+      if (cornerCaptured && cornerCaptured !== afterRefresh) {
+        const image = nativeImage.createFromDataURL(cornerCaptured);
+        if (!image.isEmpty()) {
+          const { width, height } = image.getSize();
+          const bitmap = image.toBitmap();
+          const i = (Math.floor(height / 2) * width + Math.floor(width / 2)) * 4;
+          const [b, g, r] = [bitmap[i], bitmap[i + 1], bitmap[i + 2]];
+          avatarCornerOk = r > 80 && b > 110 && g < 110;
+        }
+      }
+
+      // A chat-message avatar in the centre column must never replace the
+      // account picture, even when the real one is temporarily hidden.
+      const beforeChatDecoy = accounts.find((item) => item.id === activeAccountId)?.avatarDataUrl;
+      await accountView.webContents.executeJavaScript(`(() => {
+        const button = document.querySelector('button[aria-label="Profile account settings"]');
+        if (button) button.style.display = 'none';
+        const wrap = document.createElement('div');
+        wrap.className = 'message chat-bubble';
+        wrap.style.cssText = 'position:fixed;left:55%;top:40%;z-index:99997';
+        const img = document.createElement('img');
+        img.src = 'data:image/svg+xml;utf8,' + encodeURIComponent(
+          '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96">'
+          + '<circle cx="48" cy="48" r="48" fill="#c0392b"/></svg>');
+        img.alt = 'User avatar';
+        img.className = 'avatar rounded-full';
+        img.style.cssText = 'width:48px;height:48px;border-radius:50%;display:block';
+        wrap.appendChild(img);
+        document.body.appendChild(wrap);
+        return true;
+      })()`, true);
+      await delay(600);
+      await captureAvatar(activeAccountId);
+      await delay(300);
+      avatarChatDecoyRejected = accounts.find(
+        (item) => item.id === activeAccountId,
+      )?.avatarDataUrl === beforeChatDecoy;
+
+      // Avatar display switch: off shows initials without deleting the
+      // captured picture; on shows the picture again immediately.
+      const toggleState = await shellView.webContents.executeJavaScript(`(async () => {
+        const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        const toggle = document.querySelector('#show-user-avatar');
+        if (!toggle) return null;
+        const initiallyChecked = toggle.checked;
+        const imgBefore = Boolean(document.querySelector('.account.active img'));
+        toggle.click();
+        await wait(600);
+        const offChecked = toggle.checked;
+        const imgOff = Boolean(document.querySelector('.account.active img'));
+        const fallbackOff = Boolean(document.querySelector('.account.active .avatar-fallback'));
+        toggle.click();
+        await wait(600);
+        const onChecked = toggle.checked;
+        const imgOn = Boolean(document.querySelector('.account.active img'));
+        return { initiallyChecked, imgBefore, offChecked, imgOff, fallbackOff, onChecked, imgOn };
+      })()`, true).catch(() => null);
+      avatarToggleOk = Boolean(
+        toggleState?.initiallyChecked && toggleState?.imgBefore
+        && toggleState?.offChecked === false && toggleState?.imgOff === false
+        && toggleState?.fallbackOff
+        && toggleState?.onChecked && toggleState?.imgOn
+        && accounts.find((item) => item.id === activeAccountId)?.avatarDataUrl,
+      );
     }
   } catch {}
 
@@ -1881,6 +2052,15 @@ async function runSmokeTest() {
     await setAllowControl(originalAllowControl);
   } catch {}
   const desktopServiceRunning = Boolean(serviceClient?.status.running);
+  // The shortcut is three keys and its registration state is reported
+  // honestly: registered here must match Electron's own registry, and
+  // the old four-key shortcut must be gone. A conflict on the test
+  // machine is surfaced in the panel instead of failing the build.
+  const emergencyShortcutOk = Boolean(
+    EMERGENCY_SHORTCUT.split('+').length === 3
+    && emergencyShortcutRegistered === globalShortcut.isRegistered(EMERGENCY_SHORTCUT)
+    && !globalShortcut.isRegistered('Control+Alt+Shift+F12'),
+  );
 
   try {
     const shellImage = await shellView.webContents.capturePage();
@@ -1991,7 +2171,8 @@ async function runSmokeTest() {
       && modalCancelOk && modalSaveOk && accountSwitchOk && loginFocusOk
       && frameThemeOk && loginButtonAbsent && avatarOk && avatarDecoyRejected
       && panelCloseAbsent && panelAvatarReturnOk && windowTitleOk && darkStartupOk
-      && avatarRefreshOk
+      && avatarRefreshOk && avatarCornerOk && avatarChatDecoyRejected
+      && avatarToggleOk && emergencyShortcutOk
       && micPermissionOk
       && iconUnifiedOk && iconCardOk && accountPageOk
       && desktopHealthOk && desktopToolsOk && desktopListWindowsOk
@@ -2024,6 +2205,11 @@ async function runSmokeTest() {
     avatarOk,
     avatarDecoyRejected,
     avatarRefreshOk,
+    avatarCornerOk,
+    avatarChatDecoyRejected,
+    avatarToggleOk,
+    emergencyShortcutOk,
+    emergencyShortcutRegistered,
     micPermissionOk,
     micPermissionState,
     iconUnifiedOk,
