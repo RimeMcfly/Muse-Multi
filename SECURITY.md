@@ -23,7 +23,7 @@
 - Read tools (status, window list, UI tree, screenshot) work while the
   service runs. Control tools (focus, click, drag, scroll, type, hotkey)
   additionally require the local **Allow control** switch in the panel.
-  The switch is persisted; the emergency hotkey `Ctrl+Alt+Shift+F12` turns
+  The switch is persisted; the emergency hotkey `Ctrl+Alt+F12` turns
   it off immediately. An optional confirm-each-action mode asks locally
   before every control action.
 - UI tree reads never return password field values. Typed text is logged by

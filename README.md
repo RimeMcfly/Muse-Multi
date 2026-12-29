@@ -24,6 +24,9 @@ and installer alike.
 - Every account has its own persistent session, so accounts stay signed in at the same time.
 - Click **+** to add an account.
 - Right-click an avatar to rename it, choose a local avatar, restore the automatic avatar, reload, or delete the account.
+- The rail shows each account's user avatar, re-read from Muse so it follows
+  profile-picture changes. In the desktop panel, **头像显示用户头像** switches
+  the rail between user avatars and initial letters.
 - Back, forward, and reload buttons are at the bottom left.
 - Shortcuts: `Ctrl+R` reload, `Alt+←/→` back/forward, `Ctrl+Tab` next account, `Ctrl+1`–`Ctrl+9` switch accounts.
 
@@ -32,14 +35,18 @@ The app stores account names and avatar images only. It does not store passwords
 ## Desktop control
 
 Click **桌面 (Desktop)** in the left rail to open the desktop-control panel.
+Every account's Muse uses the same channel, address and token — control is
+not limited to one named Muse.
 
 - The service starts with the app and listens only on this computer
   (`http://127.0.0.1:8765/mcp`). Nothing outside can reach it until you open
   the secure channel below.
-- **允许 Rime 操控 (Allow control)** is your local switch. Off means Muse can
+- **允许 Muse 操控 (Allow control)** is your local switch. Off means Muse can
   look (screenshot, window list, UI tree) but cannot click, type, or switch
   windows. The switch is remembered between launches.
-- Emergency stop: `Ctrl+Alt+Shift+F12` turns control off immediately.
+- Emergency stop: `Ctrl+Alt+F12` turns control off immediately. If another
+  app already owns that shortcut, the panel says so and the **立即急停**
+  button (or turning the switch off) still works.
 - The **connection token** is the password for the service. Copy it from the
   panel and give it to Muse together with the address. Do not share it with
   anyone else; you can rotate it in the panel at any time.
@@ -51,7 +58,7 @@ private channel between them. Tailscale provides that channel; only devices
 signed in to your own Tailscale account can use it. This setup is done once.
 
 1. Install the app above, open it, click **桌面 (Desktop)** in the left rail,
-   and turn on **允许 Rime 操控 (Allow control)**.
+   and turn on **允许 Muse 操控 (Allow control)**.
 2. Install [Tailscale](https://tailscale.com/download/windows) and sign in
    with your account. Tailscale starts automatically with Windows afterwards.
 3. Back in the panel, click **开启通道 (Open the channel)**. This runs
@@ -70,8 +77,8 @@ signed in to your own Tailscale account can use it. This setup is done once.
   channel, address, token, and the allow-control switch all stay as they were.
 - Just open this app; the desktop-control service starts with it and Muse can
   connect. If the app is closed, Muse cannot see or control the desktop.
-- To stop control at any moment, press `Ctrl+Alt+Shift+F12` or turn off
-  **允许 Rime 操控** in the panel. Muse can then only look, not act.
+- To stop control at any moment, press `Ctrl+Alt+F12` or turn off
+  **允许 Muse 操控** in the panel. Muse can then only look, not act.
 - If Muse cannot connect, check in order: this app is open, the panel shows
   the service running, Tailscale is signed in and connected, and the channel
   address in the panel matches the one Muse has. Rotating the token in the
@@ -126,6 +133,8 @@ Muse 能看这台电脑的桌面、读窗口内容、操控鼠标和键盘。
 - 每个账号独立保存登录状态，可以同时登录多个 Muse 账号。
 - 点 **+** 添加账号。
 - 右键头像可以重命名、选择本地头像、恢复自动头像、重新加载或删除账号。
+- 左侧显示每个账号的用户头像，会从 Muse 实时重读、跟着换头像更新。
+  桌面面板里有 **头像显示用户头像** 开关，可切换成只显示首字母。
 - 左下角有后退、前进、刷新按钮。
 - 快捷键：`Ctrl+R` 刷新，`Alt+←/→` 后退/前进，`Ctrl+Tab` 切换下一个账号，`Ctrl+1`–`Ctrl+9` 按顺序切换账号。
 
@@ -133,13 +142,15 @@ Muse 能看这台电脑的桌面、读窗口内容、操控鼠标和键盘。
 
 ## 桌面控制
 
-点左侧栏的 **桌面** 按钮，打开桌面控制面板。
+点左侧栏的 **桌面** 按钮，打开桌面控制面板。每个账号的 Muse 共用同一条
+通道、同一个地址和令牌，不是只有某一个 Muse 能操控。
 
 - 服务随应用一起启动，只在这台电脑本机运行（`http://127.0.0.1:8765/mcp`）。
   没开启下面的安全通道之前，外面连不进来。
-- **允许 Rime 操控** 是你本地的开关。关掉时 Muse 只能看（截图、窗口列表、
+- **允许 Muse 操控** 是你本地的开关。关掉时 Muse 只能看（截图、窗口列表、
   控件树），不能点击、打字、切窗口。开关状态会被记住，下次打开还是上次的样子。
-- 急停：`Ctrl+Alt+Shift+F12`，按一下立刻关掉操控。
+- 急停：`Ctrl+Alt+F12`，按一下立刻关掉操控。如果这个快捷键被其他软件
+  占用，面板会提示，仍可用面板里的“立即急停”按钮或关掉开关。
 - **连接令牌** 就是连接密码。没有它谁都连不上。在面板里复制，把它和地址
   一起给 Muse。不要发给别人；随时可以在面板里更换。
 
@@ -149,7 +160,7 @@ Muse 在云端，这个应用在你的电脑里，中间需要一条私密通道
 就是修这条通道的免费软件，只有登录了你自己 Tailscale 账号的设备能进来。
 下面的设置只需要做一次。
 
-1. 安装上面的应用并打开，点左侧栏的 **桌面**，打开 **允许 Rime 操控**。
+1. 安装上面的应用并打开，点左侧栏的 **桌面**，打开 **允许 Muse 操控**。
 2. 安装 [Tailscale](https://tailscale.com/download/windows) 并登录你的账号。
    之后 Tailscale 会随 Windows 开机自动启动。
 3. 回到面板，点 **开启通道**。这一步把本机服务接到你的 Tailscale
@@ -165,8 +176,8 @@ Muse 在云端，这个应用在你的电脑里，中间需要一条私密通道
   “允许操控”开关都保持原样。
 - 平时只要打开这个应用，桌面控制服务随之启动，Muse 就能连进来。
   应用关掉时，Muse 看不到也操控不了桌面。
-- 想立刻停下操控，按 `Ctrl+Alt+Shift+F12`，或在面板里关掉
-  **允许 Rime 操控**。关掉后 Muse 只能看，不能动手。
+- 想立刻停下操控，按 `Ctrl+Alt+F12`，或在面板里关掉
+  **允许 Muse 操控**。关掉后 Muse 只能看，不能动手。
 - Muse 连不上时依次检查：这个应用开着、面板显示服务运行中、
   Tailscale 已登录且已连接、面板里的通道地址和 Muse 那边的一致。
   在面板里更换令牌后，要把新令牌给 Muse 才能再连上。

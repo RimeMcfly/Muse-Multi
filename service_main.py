@@ -227,7 +227,7 @@ class Sidecar:
         while not self._shutdown.is_set():
             down = all(
                 user32.GetAsyncKeyState(key) & 0x8000
-                for key in (0x11, 0x12, 0x10, 0x7B)  # Ctrl, Alt, Shift, F12
+                for key in (0x11, 0x12, 0x7B)  # Ctrl, Alt, F12
             )
             if down and not self._hotkey_was_down:
                 self.emergency_stop()
