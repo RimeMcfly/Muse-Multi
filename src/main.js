@@ -888,8 +888,13 @@ async function captureAvatar(id) {
       if (/github|octocat|logo|favicon|emoji|sticker|badge|space-icon|game-icon/.test(text)) continue;
       if (/github|octocat/.test(ancestorText)) continue;
       // Pictures inside chat messages / conversation prose belong to the
-      // conversation, not to the signed-in account.
+      // conversation, not to the signed-in account. Hard-exclude by
+      // walking every ancestor (not just the scored few) and by semantic
+      // containers, regardless of position or score.
       if (/message|conversation|chat-bubble|markdown|prose/.test(ancestorText)) continue;
+      if (el.closest?.('[class*="message" i], [class*="conversation" i], '
+        + '[class*="chat-bubble" i], [class*="markdown" i], [class*="prose" i], '
+        + '[data-testid*="message" i], [role="article"], [role="log"]')) continue;
 
       const explicitAvatar = /avatar|profile|headshot|user[-_ ]?(photo|picture|image)/.test(text);
       const accountContext = /profile|account|settings|personal|个人|账户|账号|设置|我的/.test(ancestorText)
@@ -898,9 +903,12 @@ async function captureAvatar(id) {
       const avatarPath = ['/avatar/', '/profile/', '/photo/', '/user/', '/avatars/', '/profiles/', '/picture/']
         .some((part) => text.includes(part));
       // Some real evidence is required; the account name nearby alone is
-      // not enough. Showing the initial-letter placeholder beats
-      // capturing a wrong image.
-      if (!explicitAvatar && !accountContext && !knownHost && !avatarPath) continue;
+      // not enough, and neither is a bare "avatar" label: marketing and
+      // testimonial pictures on the signed-out page carry that too and
+      // outscore the placeholder. Require account-area context, a known
+      // avatar host, or an avatar URL path. Showing the initial-letter
+      // placeholder beats capturing a wrong image.
+      if (!accountContext && !knownHost && !avatarPath) continue;
 
       // The picture usually sits in the sidebar, header, top-right corner
       // or account footer, but do not hard-exclude the rest of the page:
@@ -968,7 +976,9 @@ async function captureAvatar(id) {
     try {
       for (let i = 0; i < localStorage.length; i += 1) {
         const key = localStorage.key(i) || '';
-        if (!/avatar|profile|photo|picture|user/i.test(key)) continue;
+        // Generic "user"/"profile" keys on the signed-out page can hold
+        // unrelated picture URLs; only picture-specific keys count.
+        if (!/avatar|profile[-_ ]?(photo|picture|image|pic)|photo|picture/i.test(key)) continue;
         const value = String(localStorage.getItem(key) || '');
         const url = value.split(/["'<> ]+/).find((part) => part.startsWith('https://'));
         if (url && !/github|octocat|logo/i.test(url)
@@ -1912,9 +1922,25 @@ async function runSmokeTest() {
       await delay(600);
       await captureAvatar(activeAccountId);
       await delay(300);
-      avatarChatDecoyRejected = accounts.find(
+      // Judge by the decoy's red colour, not by dataUrl equality: on a
+      // real loaded page (Windows CI) a legitimate recapture may replace
+      // the picture while the profile button is hidden, which is not the
+      // decoy being captured. Unchanged also passes.
+      const afterChatDecoy = accounts.find(
         (item) => item.id === activeAccountId,
-      )?.avatarDataUrl === beforeChatDecoy;
+      )?.avatarDataUrl;
+      if (afterChatDecoy === beforeChatDecoy) {
+        avatarChatDecoyRejected = true;
+      } else if (afterChatDecoy) {
+        const image = nativeImage.createFromDataURL(afterChatDecoy);
+        if (!image.isEmpty()) {
+          const { width, height } = image.getSize();
+          const bitmap = image.toBitmap();
+          const i = (Math.floor(height / 2) * width + Math.floor(width / 2)) * 4;
+          const [b, g, r] = [bitmap[i], bitmap[i + 1], bitmap[i + 2]];
+          avatarChatDecoyRejected = !(r > 140 && r > g + 70 && r > b + 70);
+        }
+      }
 
       // Avatar display switch: off shows initials without deleting the
       // captured picture; on shows the picture again immediately.
