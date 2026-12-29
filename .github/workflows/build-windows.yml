@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    tags: ["v1.0.0"]
+    tags: ["v1.1.0"]
 
 permissions:
   contents: write
@@ -18,6 +18,26 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-build.txt
+
+      - name: Test desktop-control service
+        run: python -m unittest discover -s tests -v
+
+      - name: Build desktop-control sidecar
+        run: >
+          python -m PyInstaller --noconfirm --clean --onefile
+          --name MuseMultiAccountDesktopService
+          --distpath backend
+          --workpath build/pyinstaller
+          --specpath build
+          --collect-all uiautomation
+          --collect-all comtypes
+          service_main.py
 
 
       - uses: actions/setup-node@v4
@@ -30,7 +50,6 @@ jobs:
 
       - name: Generate icon and check JavaScript
         run: |
-          python -m pip install pillow
           python scripts/generate_icon.py
           npm run check
 
@@ -40,7 +59,7 @@ jobs:
       - name: Smoke test installed app
         shell: pwsh
         run: |
-          $installer = Resolve-Path "release/Muse-Multi-Account-Desktop-Setup-1.0.0.exe"
+          $installer = Resolve-Path "release/Muse-Multi-Account-Desktop-Setup-1.1.0.exe"
           $install = Start-Process -FilePath $installer -ArgumentList "/S" -Wait -PassThru
           if ($install.ExitCode -ne 0) { throw "Installer exited with $($install.ExitCode)" }
           $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter "MuseMultiAccountDesktop.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -48,7 +67,7 @@ jobs:
           $smokeDir = Join-Path $env:RUNNER_TEMP "muse-smoke"
           New-Item -ItemType Directory -Force $smokeDir | Out-Null
           $app = Start-Process -FilePath $exe.FullName -ArgumentList "--smoke-test=$smokeDir" -PassThru
-          if (-not $app.WaitForExit(45000)) {
+          if (-not $app.WaitForExit(120000)) {
             Stop-Process -Id $app.Id -Force
             throw "App smoke test timed out"
           }
@@ -68,6 +87,15 @@ jobs:
           if (-not $result.avatarOk) { throw "User avatar was not captured into the account rail" }
           if (-not $result.micPermissionOk) { throw "Microphone permission was not granted to the Muse page" }
           if (-not $result.iconUnifiedOk) { throw "Taskbar and tile icons are not unified" }
+          if (-not $result.iconCardOk) { throw "App icon is not the account-list card artwork" }
+          if (-not $result.desktopServiceRunning) { throw "Desktop-control service is not running" }
+          if (-not $result.desktopHealthOk) { throw "Desktop-control health check failed" }
+          if (-not $result.desktopToolsOk) { throw "Desktop-control MCP tools/list is incomplete: $($result.desktopToolNames -join ',')" }
+          if (-not $result.desktopListWindowsOk) { throw "Desktop-control list_windows failed" }
+          if (-not $result.desktopCaptureOk) { throw "Desktop-control capture_screen did not return an image" }
+          if (-not $result.desktopControlGateOk) { throw "Desktop control was not rejected while the switch is off" }
+          if (-not $result.desktopControlOk) { throw "Desktop control action failed while the switch is on" }
+          if (-not $result.desktopEmergencyOk) { throw "Emergency stop did not revoke desktop control" }
           if ($result.accountHttpStatus -ge 400) { throw "Muse page returned HTTP $($result.accountHttpStatus)" }
           if ($result.accountText -match '4xx Client Error') { throw "Muse page returned a 4xx client error" }
           if ($result.accountText -notmatch 'Log in|Sign up|登录') { throw "Login option was not visible on the Muse page" }
@@ -81,24 +109,24 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Muse-Multi-Account-Desktop-Setup-1.0.0
-          path: release/Muse-Multi-Account-Desktop-Setup-1.0.0.exe
+          name: Muse-Multi-Account-Desktop-Setup-1.1.0
+          path: release/Muse-Multi-Account-Desktop-Setup-1.1.0.exe
           if-no-files-found: error
 
       - name: Create or update GitHub Release
-        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/tags/v1.0.0'
+        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/tags/v1.1.0'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v1.0.0 >/dev/null 2>&1; then
-            gh release upload v1.0.0 release/Muse-Multi-Account-Desktop-Setup-1.0.0.exe --clobber
-            gh release edit v1.0.0 \
-              --title "Muse Multi-Account Desktop 1.0.0" \
-              --notes "Muse 多账号桌面版 Windows 安装包。下载 Muse-Multi-Account-Desktop-Setup-1.0.0.exe 后双击安装。"
+          if gh release view v1.1.0 >/dev/null 2>&1; then
+            gh release upload v1.1.0 release/Muse-Multi-Account-Desktop-Setup-1.1.0.exe --clobber
+            gh release edit v1.1.0 \
+              --title "Muse Multi-Account Desktop 1.1.0" \
+              --notes "Muse 多账号桌面版 Windows 安装包：多账号同时在线、无缝切换 + 桌面控制。下载 Muse-Multi-Account-Desktop-Setup-1.1.0.exe 后双击安装，左侧点“桌面”开启桌面控制。 / Muse Multi-Account Desktop for Windows: all accounts online at once with seamless switching, plus desktop control."
           else
-            gh release create v1.0.0 release/Muse-Multi-Account-Desktop-Setup-1.0.0.exe \
+            gh release create v1.1.0 release/Muse-Multi-Account-Desktop-Setup-1.1.0.exe \
               --target "$GITHUB_SHA" \
-              --title "Muse Multi-Account Desktop 1.0.0" \
-              --notes "Muse 多账号桌面版 Windows 安装包。下载 Muse-Multi-Account-Desktop-Setup-1.0.0.exe 后双击安装。"
+              --title "Muse Multi-Account Desktop 1.1.0" \
+              --notes "Muse 多账号桌面版 Windows 安装包：多账号同时在线、无缝切换 + 桌面控制。下载 Muse-Multi-Account-Desktop-Setup-1.1.0.exe 后双击安装，左侧点“桌面”开启桌面控制。 / Muse Multi-Account Desktop for Windows: all accounts online at once with seamless switching, plus desktop control."
           fi
