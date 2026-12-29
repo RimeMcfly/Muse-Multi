@@ -29,7 +29,7 @@ function renderAccounts() {
     button.setAttribute('aria-label', account.name);
     const avatarWrap = document.createElement('span');
     avatarWrap.className = 'avatar-wrap';
-    if (account.avatarDataUrl) {
+    if (account.avatarDataUrl && state.desktop?.showUserAvatar !== false) {
       const img = document.createElement('img');
       img.src = account.avatarDataUrl;
       img.alt = '';
@@ -77,6 +77,16 @@ function renderDesktop() {
   if (document.activeElement !== allow) allow.checked = Boolean(desktop.allowControl);
   const confirm = document.querySelector('#confirm-each');
   if (document.activeElement !== confirm) confirm.checked = Boolean(desktop.confirmEachAction);
+  const showAvatar = document.querySelector('#show-user-avatar');
+  if (showAvatar && document.activeElement !== showAvatar) {
+    showAvatar.checked = desktop.showUserAvatar !== false;
+  }
+  const shortcutNote = document.querySelector('#emergency-shortcut-note');
+  if (shortcutNote) {
+    shortcutNote.innerHTML = desktop.emergencyShortcutRegistered === false
+      ? '急停快捷键 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F12</kbd> 注册失败，可能被其他软件占用。可用下面的“立即急停”按钮，或关掉“允许 Muse 操控”。'
+      : '急停快捷键：<kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F12</kbd>，按一下立刻关掉“允许 Muse 操控”。';
+  }
   document.querySelector('#local-address').textContent =
     desktop.localMcpUrl || 'http://127.0.0.1:8765/mcp';
 
@@ -193,6 +203,9 @@ document.querySelector('#allow-control').addEventListener('change', (event) => {
 document.querySelector('#confirm-each').addEventListener('change', (event) => {
   ignoreFailure(api.setConfirmEachAction(event.target.checked));
 });
+document.querySelector('#show-user-avatar').addEventListener('change', (event) => {
+  ignoreFailure(api.setShowUserAvatar(event.target.checked));
+});
 document.querySelector('#emergency-stop').addEventListener('click', () => {
   ignoreFailure(api.emergencyStop());
 });
@@ -201,7 +214,7 @@ document.querySelector('#restart-service').addEventListener('click', () => {
 });
 document.querySelector('#copy-token').addEventListener('click', async () => {
   await api.copyToken().catch(() => {});
-  copyFeedback('连接令牌已复制。把它给 Rime，不要发给别人。');
+  copyFeedback('连接令牌已复制。把它给 Muse，不要发给别人。');
 });
 document.querySelector('#copy-local').addEventListener('click', async () => {
   await api.copyLocalAddress().catch(() => {});
@@ -209,11 +222,11 @@ document.querySelector('#copy-local').addEventListener('click', async () => {
 });
 document.querySelector('#copy-tailscale').addEventListener('click', async () => {
   const ok = await api.copyTailscaleAddress().catch(() => false);
-  copyFeedback(ok ? '通道地址已复制。把这个地址和令牌一起给 Rime。' : '通道地址还没准备好，先开启通道。');
+  copyFeedback(ok ? '通道地址已复制。把这个地址和令牌一起给 Muse。' : '通道地址还没准备好，先开启通道。');
 });
 document.querySelector('#rotate-token').addEventListener('click', async () => {
   await api.rotateToken().catch(() => {});
-  copyFeedback('令牌已更换，旧令牌失效。重新复制新令牌给 Rime。');
+  copyFeedback('令牌已更换，旧令牌失效。重新复制新令牌给 Muse。');
 });
 document.querySelector('#enable-tailscale').addEventListener('click', async (event) => {
   event.target.disabled = true;
