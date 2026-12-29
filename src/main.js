@@ -36,6 +36,13 @@ const AUTH_HOSTS = new Set([
   'auth.meta.com',
 ]);
 
+// All accounts stay online at once: never let Chromium background or
+// timer-throttle an account just because another account is in front.
+// Switching only changes which view is on top; nothing reloads.
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+
 let mainWindow = null;
 let shellView = null;
 let accounts = [];
@@ -802,15 +809,25 @@ function layout() {
   const [width, height] = mainWindow.getContentSize();
   shellView.setBounds({ x: 0, y: 0, width, height });
   const contentX = RAIL_WIDTH;
+  // Every account view stays visible and loaded, stacked in the same
+  // bounds with the active account on top, so all accounts remain
+  // online (live connection, timers, page visibility) and switching
+  // is instant with no reload and no sign-out. Only while the desktop
+  // panel or a modal covers the content are the views hidden, and
+  // the anti-throttling switches above keep them running then too.
+  const covered = modalOpen || panelOpen;
   for (const [id, view] of accountViews) {
-    const visible = id === activeAccountId && !modalOpen && !panelOpen;
-    view.setVisible(visible);
     view.setBounds({
       x: contentX,
       y: 0,
       width: Math.max(0, width - contentX),
       height,
     });
+    view.setVisible(!covered);
+    if (id === activeAccountId && !covered) {
+      // Re-adding an existing child moves it to the top of the stack.
+      mainWindow.contentView.addChildView(view);
+    }
   }
 }
 
@@ -832,7 +849,9 @@ function switchAccount(id) {
 
 function scheduleAvatarCapture(id, delay = 1800) {
   const account = accounts.find((item) => item.id === id);
-  if (!account || account.avatarMode !== 'auto' || id !== activeAccountId) return;
+  // Background accounts are online too, so their rail avatar follows
+  // their profile picture without waiting for a switch.
+  if (!account || account.avatarMode !== 'auto') return;
   clearTimeout(avatarTimers.get(id));
   avatarTimers.set(id, setTimeout(() => captureAvatar(id).catch(() => {}), delay));
 }
@@ -840,7 +859,7 @@ function scheduleAvatarCapture(id, delay = 1800) {
 async function captureAvatar(id) {
   const account = accounts.find((item) => item.id === id);
   const view = accountViews.get(id);
-  if (!account || !view || account.avatarMode !== 'auto' || id !== activeAccountId) return;
+  if (!account || !view || account.avatarMode !== 'auto') return;
   if (!isMuseUrl(view.webContents.getURL())) return;
   const found = await view.webContents.executeJavaScript(`(() => {
     const accountName = ${JSON.stringify(account.name)}.toLowerCase();
@@ -1621,10 +1640,11 @@ app.whenReady().then(() => {
   // in Muse updates the rail without restarting. Manual avatars are
   // never overwritten (captureAvatar checks avatarMode).
   const avatarTimer = setInterval(() => {
-    const account = accounts.find((item) => item.id === activeAccountId);
-    if (account && account.avatarMode === 'auto') {
-      captureAvatar(account.id).catch(() => {});
-    }
+    accounts.forEach((account, index) => {
+      if (account.avatarMode === 'auto') {
+        setTimeout(() => captureAvatar(account.id).catch(() => {}), index * 1500);
+      }
+    });
   }, 30000);
   avatarTimer.unref?.();
   if (smokeDir) setTimeout(() => runSmokeTest().catch((error) => {
@@ -1688,6 +1708,43 @@ async function runSmokeTest() {
     modalSaveOk = Boolean(modalState?.savedClosed && modalState?.accountNames?.includes('测试账号'));
     accountSwitchOk = modalState?.activeName === '账号 1';
     accountView = accountViews.get(activeAccountId);
+  } catch {}
+
+  // All accounts online at once: the background account's page must
+  // stay visible to itself, keep its timers running, and switching
+  // back and forth must not reload either page.
+  let simultaneousOnlineOk = false;
+  let simultaneousState = null;
+  try {
+    const background = accounts.find((item) => item.id !== activeAccountId);
+    const backgroundView = background ? accountViews.get(background.id) : null;
+    if (backgroundView && accountView) {
+      await backgroundView.webContents.executeJavaScript(`(() => {
+        window.__simultaneousTicks = 0;
+        clearInterval(window.__simultaneousTimer);
+        window.__simultaneousTimer = setInterval(() => { window.__simultaneousTicks += 1; }, 100);
+        return true;
+      })()`, true).catch(() => false);
+      const urlBefore = backgroundView.webContents.getURL();
+      await delay(1300);
+      simultaneousState = await backgroundView.webContents.executeJavaScript(`(() => ({
+        ticks: window.__simultaneousTicks || 0,
+        visibility: document.visibilityState,
+      }))()`, true).catch(() => null);
+      const viewsVisible = [...accountViews.values()].every((view) => view.getVisible());
+      switchAccount(background.id);
+      await delay(350);
+      const switchedUrl = backgroundView.webContents.getURL();
+      switchAccount(accounts.find((item) => item.id !== background.id).id);
+      await delay(350);
+      accountView = accountViews.get(activeAccountId);
+      simultaneousOnlineOk = Boolean(
+        viewsVisible
+        && simultaneousState?.ticks >= 5
+        && simultaneousState?.visibility === 'visible'
+        && switchedUrl === urlBefore
+      );
+    }
   } catch {}
 
   let panelCloseAbsent = false;
@@ -2194,7 +2251,7 @@ async function runSmokeTest() {
     ok: Boolean(
       mainWindow && mainWindow.isVisible() && shellView && accountView
       && iconLoaded && iconTransparent && tileManifestOk
-      && modalCancelOk && modalSaveOk && accountSwitchOk && loginFocusOk
+      && modalCancelOk && modalSaveOk && accountSwitchOk && simultaneousOnlineOk && loginFocusOk
       && frameThemeOk && loginButtonAbsent && avatarOk && avatarDecoyRejected
       && panelCloseAbsent && panelAvatarReturnOk && windowTitleOk && darkStartupOk
       && avatarRefreshOk && avatarCornerOk && avatarChatDecoyRejected
@@ -2214,6 +2271,8 @@ async function runSmokeTest() {
     modalCancelOk,
     modalSaveOk,
     accountSwitchOk,
+    simultaneousOnlineOk,
+    simultaneousState,
     modalState,
     loginFocusOk,
     loginFocus,
