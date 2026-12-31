@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const root = path.join(__dirname, '..');
-const exe = path.join(root, 'backend', 'MuseMultiAccountDesktopService.exe');
+const exe = path.join(root, 'backend', 'MuseMultiService.exe');
 if (fs.existsSync(exe) && !process.argv.includes('--force')) {
   console.log('Desktop-control sidecar already built, skipping.');
   process.exit(0);
@@ -25,7 +25,7 @@ function run(args) {
 run(['-m', 'pip', 'install', '-r', 'requirements-build.txt']);
 run([
   '-m', 'PyInstaller', '--noconfirm', '--clean', '--onefile',
-  '--name', 'MuseMultiAccountDesktopService',
+  '--name', 'MuseMultiService',
   '--distpath', 'backend',
   '--workpath', 'build/pyinstaller',
   '--specpath', 'build',

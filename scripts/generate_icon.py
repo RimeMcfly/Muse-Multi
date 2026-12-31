@@ -156,16 +156,16 @@ def save_tile_assets(image):
     """Write transparent Start-tile logos and their VisualElements manifest."""
     for size in (150, 70):
         logo = image.resize((size, size), Image.Resampling.LANCZOS)
-        path = BUILD / f"MuseMultiAccountDesktop-{size}.png"
+        path = BUILD / f"MuseMulti-{size}.png"
         logo.save(path)
         print(f"Wrote {path}")
-    manifest = BUILD / "MuseMultiAccountDesktop.VisualElementsManifest.xml"
+    manifest = BUILD / "MuseMulti.VisualElementsManifest.xml"
     manifest.write_text(
         '<Application xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">\n'
         '  <VisualElements BackgroundColor="transparent" '
         'ShowNameOnSquare150x150Logo="on" ForegroundText="dark" '
-        'Square150x150Logo="Assets\\MuseMultiAccountDesktop-150.png" '
-        'Square70x70Logo="Assets\\MuseMultiAccountDesktop-70.png"/>\n'
+        'Square150x150Logo="Assets\\MuseMulti-150.png" '
+        'Square70x70Logo="Assets\\MuseMulti-70.png"/>\n'
         '</Application>\n',
         encoding="utf-8",
     )
