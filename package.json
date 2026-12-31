@@ -25,8 +25,8 @@
         "to": "icons/icon-dark.png"
       },
       {
-        "from": "backend/MuseMultiAccountDesktopService.exe",
-        "to": "backend/MuseMultiAccountDesktopService.exe"
+        "from": "backend/MuseMultiService.exe",
+        "to": "backend/MuseMultiService.exe"
       }
     ],
     "files": [
@@ -40,11 +40,11 @@
       "deleteAppDataOnUninstall": false,
       "oneClick": true,
       "perMachine": false,
-      "shortcutName": "Muse 多账号桌面版"
+      "shortcutName": "Muse Multi"
     },
-    "productName": "Muse 多账号桌面版",
+    "productName": "Muse Multi",
     "win": {
-      "artifactName": "Muse-Multi-Account-Desktop-Setup-${version}.${ext}",
+      "artifactName": "Muse-Multi-Setup-${version}.${ext}",
       "icon": "build/icon.ico",
       "target": [
         {
@@ -54,31 +54,31 @@
           "target": "nsis"
         }
       ],
-      "executableName": "MuseMultiAccountDesktop"
+      "executableName": "MuseMulti"
     },
     "extraFiles": [
       {
-        "from": "build/MuseMultiAccountDesktop.VisualElementsManifest.xml",
-        "to": "MuseMultiAccountDesktop.VisualElementsManifest.xml"
+        "from": "build/MuseMulti.VisualElementsManifest.xml",
+        "to": "MuseMulti.VisualElementsManifest.xml"
       },
       {
-        "from": "build/MuseMultiAccountDesktop-150.png",
-        "to": "Assets/MuseMultiAccountDesktop-150.png"
+        "from": "build/MuseMulti-150.png",
+        "to": "Assets/MuseMulti-150.png"
       },
       {
-        "from": "build/MuseMultiAccountDesktop-70.png",
-        "to": "Assets/MuseMultiAccountDesktop-70.png"
+        "from": "build/MuseMulti-70.png",
+        "to": "Assets/MuseMulti-70.png"
       }
     ]
   },
-  "description": "Multi-account Muse desktop app for Windows with local desktop control",
+  "description": "Muse Multi: multi-account Muse desktop app for Windows with local desktop control",
   "devDependencies": {
     "electron": "^45.8.2",
     "electron-builder": "^26.18.1"
   },
   "license": "MIT",
   "main": "src/main.js",
-  "name": "muse-multi-account-desktop",
+  "name": "muse-multi",
   "private": true,
   "scripts": {
     "check": "node --check src/main.js && node --check src/preload.js && node --check src/service-client.js && node --check src/tailscale.js && node --check src/renderer/renderer.js && node --check scripts/build-sidecar.js",
@@ -88,7 +88,7 @@
     "start": "electron .",
     "test": "npm run check"
   },
-  "version": "1.1.0",
+  "version": "1.2.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/RimeMcfly/Muse-Multi-Account-Desktop.git"

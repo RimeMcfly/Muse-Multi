@@ -259,7 +259,7 @@ class Sidecar:
 
 def main() -> int:
     if sys.platform != "win32" and os.environ.get("MUSE_DESKTOP_FAKE_BACKEND") != "1":
-        print("Muse Multi-Account Desktop service only runs on Windows.", file=sys.stderr)
+        print("Muse Multi service only runs on Windows.", file=sys.stderr)
         return 2
     return Sidecar().run()
 

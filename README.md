@@ -1,6 +1,6 @@
-# Muse Multi-Account Desktop
+# Muse Multi
 
-**Muse 多账号桌面版**
+**Muse Multi**
 
 A Windows app for using several Muse accounts side by side, with a built-in
 desktop-control service so Muse can see this computer's screen, read window
@@ -9,7 +9,7 @@ contents, and operate the mouse and keyboard when you allow it.
 ## Download and install
 
 1. Open the repository's **Releases** page.
-2. Download `Muse-Multi-Account-Desktop-Setup-1.1.0.exe`.
+2. Download `Muse-Multi-Setup-1.2.0.exe`.
 3. Run the installer.
 
 The installer is not code-signed yet, so Windows SmartScreen may ask for
@@ -31,6 +31,11 @@ and installer alike.
   the rail between user avatars and initial letters.
 - Back, forward, and reload buttons are at the bottom left.
 - Shortcuts: `Ctrl+R` reload, `Alt+←/→` back/forward, `Ctrl+Tab` next account, `Ctrl+1`–`Ctrl+9` switch accounts.
+- Closing the window keeps the app in the system tray by default (accounts
+  stay online, desktop control keeps running); the first close asks, and the
+  desktop panel has a **关闭窗口后保留在后台** switch. Click the tray icon to
+  restore the window, right-click it to quit. When a reply arrives while the
+  window is not in front, the taskbar icon flashes.
 
 The app stores account names and avatar images only. It does not store passwords.
 
@@ -99,7 +104,7 @@ Build the desktop-control sidecar and the Windows installer:
 
 ```powershell
 python -m PyInstaller --noconfirm --clean --onefile `
-  --name MuseMultiAccountDesktopService `
+  --name MuseMultiService `
   --distpath backend --workpath build/pyinstaller --specpath build `
   --collect-all uiautomation --collect-all comtypes service_main.py
 npm run dist:win
@@ -114,7 +119,7 @@ python -m unittest discover -s tests -v
 
 ---
 
-# Muse 多账号桌面版
+# Muse Multi
 
 一个 Windows 应用：同时使用多个 Muse 账号，并内置桌面控制服务——你允许时，
 Muse 能看这台电脑的桌面、读窗口内容、操控鼠标和键盘。
@@ -122,7 +127,7 @@ Muse 能看这台电脑的桌面、读窗口内容、操控鼠标和键盘。
 ## 下载安装
 
 1. 打开仓库的 **Releases** 页面。
-2. 下载 `Muse-Multi-Account-Desktop-Setup-1.1.0.exe`。
+2. 下载 `Muse-Multi-Setup-1.2.0.exe`。
 3. 双击安装。
 
 安装包暂时没有代码签名，Windows SmartScreen 可能弹出确认。应用图标是蓝色 M 加白色账号列表卡片（三行头像加三条横线），透明底，
@@ -140,6 +145,9 @@ Muse 能看这台电脑的桌面、读窗口内容、操控鼠标和键盘。
   桌面面板里有 **头像显示用户头像** 开关，可切换成只显示首字母。
 - 左下角有后退、前进、刷新按钮。
 - 快捷键：`Ctrl+R` 刷新，`Alt+←/→` 后退/前进，`Ctrl+Tab` 切换下一个账号，`Ctrl+1`–`Ctrl+9` 按顺序切换账号。
+- 点窗口右上角的 × 默认保留在系统托盘后台（账号保持在线、桌面控制继续运行），
+  第一次关闭会弹窗问，桌面面板里有 **关闭窗口后保留在后台** 开关。点托盘图标
+  恢复窗口，右键托盘退出。窗口不在前台时有新回复，任务栏图标会闪烁提醒。
 
 应用只保存账号名称和头像，不保存密码。
 
@@ -198,7 +206,7 @@ npm start
 
 ```powershell
 python -m PyInstaller --noconfirm --clean --onefile `
-  --name MuseMultiAccountDesktopService `
+  --name MuseMultiService `
   --distpath backend --workpath build/pyinstaller --specpath build `
   --collect-all uiautomation --collect-all comtypes service_main.py
 npm run dist:win
