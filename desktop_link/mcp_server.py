@@ -80,7 +80,7 @@ class DesktopMcpServer:
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
-            server_version = f"MuseMultiAccountDesktop/{__version__}"
+            server_version = f"MuseMulti/{__version__}"
             protocol_version = "HTTP/1.1"
 
             def log_message(self, format: str, *args: Any) -> None:
@@ -94,7 +94,7 @@ class DesktopMcpServer:
                         200,
                         {
                             "ok": True,
-                            "service": "MuseMultiAccountDesktop",
+                            "service": "MuseMulti",
                             "version": __version__,
                             "allow_control": owner.state.snapshot()["allow_control"],
                             "emergency_stopped": owner.state.snapshot()["emergency_stopped"],
@@ -122,7 +122,7 @@ class DesktopMcpServer:
                     self._send_json(
                         401,
                         {"error": "unauthorized"},
-                        {"WWW-Authenticate": 'Bearer realm="MuseMultiAccountDesktop"'},
+                        {"WWW-Authenticate": 'Bearer realm="MuseMulti"'},
                     )
                     return
                 try:
@@ -235,8 +235,8 @@ class DesktopMcpServer:
                     "protocolVersion": protocol,
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {
-                        "name": "muse-multi-account-desktop",
-                        "title": "Muse 多账号桌面版",
+                        "name": "muse-multi",
+                        "title": "Muse Multi",
                         "version": __version__,
                     },
                     "instructions": (
