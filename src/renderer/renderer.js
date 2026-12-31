@@ -81,6 +81,10 @@ function renderDesktop() {
   if (showAvatar && document.activeElement !== showAvatar) {
     showAvatar.checked = desktop.showUserAvatar !== false;
   }
+  const closeToBackground = document.querySelector('#close-to-background');
+  if (closeToBackground && document.activeElement !== closeToBackground) {
+    closeToBackground.checked = desktop.closeToBackground !== false;
+  }
   const shortcutNote = document.querySelector('#emergency-shortcut-note');
   if (shortcutNote) {
     shortcutNote.innerHTML = desktop.emergencyShortcutRegistered === false
@@ -205,6 +209,9 @@ document.querySelector('#confirm-each').addEventListener('change', (event) => {
 });
 document.querySelector('#show-user-avatar').addEventListener('change', (event) => {
   ignoreFailure(api.setShowUserAvatar(event.target.checked));
+});
+document.querySelector('#close-to-background').addEventListener('change', (event) => {
+  ignoreFailure(api.setCloseToBackground(event.target.checked));
 });
 document.querySelector('#emergency-stop').addEventListener('click', () => {
   ignoreFailure(api.emergencyStop());
