@@ -9,6 +9,8 @@ const {
   globalShortcut,
   nativeImage,
   nativeTheme,
+  Notification,
+  Tray,
   safeStorage,
   session,
   shell,
@@ -58,8 +60,23 @@ const loginInProgress = new Set();
 let panelOpen = false;
 let desktopSettings = {
   allowControl: false, confirmEachAction: false, showUserAvatar: true,
+  closeToBackground: true, closeChoiceMade: false,
   lastTheme: null, lastThemeSource: null,
 };
+// Tray / close-to-background / taskbar-flash state. The window is hidden,
+// never destroyed, when it stays in the background, so every account and
+// the desktop-control service keep running untouched.
+let tray = null;
+let trayError = null;
+let isQuitting = false;
+let closePromptOpen = false;
+let taskbarFlashing = false;
+let trayBlinkTimer = null;
+let lastReplyNotificationAt = 0;
+let replySignalCount = 0;
+let lastReplySignal = null;
+let smokeSuppressQuit = false;
+let smokeWouldQuit = false;
 // Three keys only, at the user's request. Registration can fail when
 // another app already owns the shortcut; that state is shown in the panel.
 const EMERGENCY_SHORTCUT = 'Control+Alt+F12';
@@ -85,7 +102,27 @@ function browserUserAgent() {
   return `Mozilla/5.0 (${platform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeMajor}.0.0.0 Safari/537.36`;
 }
 
-app.setName('Muse 多账号桌面版');
+// Renamed to "Muse Multi" in 1.2.0. Upgrades must not lose accounts,
+// logins, settings or the desktop-control token, all of which live in
+// userData under the old app name. If that directory exists, keep using
+// it exactly where it is; only fresh installs get the new folder. The
+// appId and AppUserModelID also stay at their old values on purpose:
+// changing them would make the installer treat this as a different app
+// (side-by-side install, duplicate shortcuts, broken notifications).
+const LEGACY_APP_NAME = 'Muse 多账号桌面版';
+function resolveLegacyUserDataPath(appDataPath, exists = fs.existsSync) {
+  const legacy = path.join(appDataPath, LEGACY_APP_NAME);
+  return exists(legacy) ? legacy : null;
+}
+const legacyUserDataPath = resolveLegacyUserDataPath(app.getPath('appData'));
+const userDataPinnedToLegacy = Boolean(legacyUserDataPath);
+if (legacyUserDataPath) app.setPath('userData', legacyUserDataPath);
+app.setName('Muse Multi');
+// Windows needs an AppUserModelID for system notifications (new-reply
+// alerts while hidden in the tray) to show under this app's name/icon.
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.rimemcfly.muse-multi-account-desktop');
+}
 if (!app.requestSingleInstanceLock()) app.quit();
 
 function themeBackgroundColor() {
@@ -124,6 +161,9 @@ function applyThemeIcon() {
   const icon = nativeImage.createFromPath(iconPath);
   if (mainWindow && !mainWindow.isDestroyed() && !icon.isEmpty()) {
     mainWindow.setIcon(icon);
+  }
+  if (tray && !tray.isDestroyed() && !trayBlinkTimer) {
+    tray.setImage(trayIconImage());
   }
   applyThemeBackgrounds();
 
@@ -461,6 +501,8 @@ function publicState() {
       allowControl: desktopSettings.allowControl,
       confirmEachAction: desktopSettings.confirmEachAction,
       showUserAvatar: desktopSettings.showUserAvatar !== false,
+      closeToBackground: desktopSettings.closeToBackground !== false,
+      closeChoiceMade: Boolean(desktopSettings.closeChoiceMade),
       emergencyShortcut: 'Ctrl+Alt+F12',
       emergencyShortcutRegistered,
       emergencyStopped: Boolean(serviceClient?.status.emergencyStopped),
@@ -732,6 +774,374 @@ function attachAccountGuards(webContents, accountId) {
   webContents.on('did-create-window', (child) => attachChildGuards(child, accountId));
 }
 
+// ---- New-reply alerts ----------------------------------------------------
+// Each account page gets a small watcher injected into muse.ai. It
+// reports a likely new assistant reply back to the main process through a
+// magic console line (account pages have no preload/IPC on purpose).
+// Signals, strongest first:
+//   1. the page creates a Notification (wrapped, original still shown);
+//   2. the page title gains a "(n)" unread count;
+//   3. chat-area text grows by a reply-sized amount after a settle
+//      period following load/navigation, excluding the composer text and
+//      the brief echo of the user's own sent message.
+// The main process only flashes when the window is unfocused, minimized
+// or hidden, so typing/sending while looking at the app never flashes,
+// and switching accounts (no page DOM change) never flashes either.
+const REPLY_SIGNAL_PREFIX = '__MUSE_NEW_REPLY__';
+const REPLY_WATCHER_SOURCE = `(() => {
+  if (window.__museReplyWatch) { window.__museReplyWatch.rearm(); return 'rearmed'; }
+  const state = {
+    armedAt: Date.now(), settleMs: 6000, baseline: null, prevLen: null,
+    lastChangeAt: Date.now(), lastSignalAt: 0, lastSendAt: 0,
+    title: document.title, signals: 0,
+  };
+  const signal = (source) => {
+    const now = Date.now();
+    if (now - state.armedAt < state.settleMs) return;
+    if (now - state.lastSignalAt < 4000) return;
+    state.lastSignalAt = now;
+    state.signals += 1;
+    console.log('${REPLY_SIGNAL_PREFIX}' + JSON.stringify({ source, at: now }));
+  };
+  const chatRoot = () => document.querySelector('[role="log"], main')
+    || document.body;
+  const textLen = () => {
+    const root = chatRoot();
+    if (!root) return 0;
+    let len = (root.innerText || '').length;
+    // The composer is inside the chat area; what the user is typing is
+    // not a reply, so do not count it.
+    for (const el of root.querySelectorAll('[contenteditable="true"]')) {
+      len -= (el.innerText || '').length;
+    }
+    return Math.max(0, len);
+  };
+  let sampleTimer = null;
+  const sample = () => {
+    sampleTimer = null;
+    const len = textLen();
+    const now = Date.now();
+    if (state.prevLen !== null && len !== state.prevLen) state.lastChangeAt = now;
+    state.prevLen = len;
+    if (state.baseline === null || len < state.baseline) {
+      state.baseline = len;
+      return;
+    }
+    if (len - state.baseline >= 12 && now - state.lastSendAt > 1000) {
+      signal('dom');
+      state.baseline = len;
+    } else if (now - state.lastChangeAt > 6000) {
+      // Quiet for a while: re-baseline so slow UI drift (timestamps,
+      // sidebar updates) cannot accumulate into a false reply.
+      state.baseline = len;
+    }
+  };
+  const schedule = () => {
+    if (sampleTimer) return;
+    sampleTimer = setTimeout(sample, 700);
+  };
+  new MutationObserver(schedule).observe(document.documentElement, {
+    subtree: true, childList: true, characterData: true,
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.shiftKey) return;
+    const target = event.target;
+    if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT'
+      || target.isContentEditable)) {
+      state.lastSendAt = Date.now();
+    }
+  }, true);
+  document.addEventListener('click', (event) => {
+    const button = event.target.closest
+      && event.target.closest('button, [role="button"]');
+    if (!button) return;
+    const label = ((button.getAttribute('aria-label') || '') + ' '
+      + (button.textContent || '')).toLowerCase();
+    if (/send|发送/.test(label)) state.lastSendAt = Date.now();
+  }, true);
+  const titleEl = document.querySelector('title');
+  if (titleEl) {
+    new MutationObserver(() => {
+      const title = document.title;
+      if (title === state.title) return;
+      const next = title.match(/\\((\\d+)\\)/);
+      const prev = state.title.match(/\\((\\d+)\\)/);
+      if (next && (!prev || Number(next[1]) > Number(prev[1]))) signal('title');
+      state.title = title;
+    }).observe(titleEl, { childList: true, characterData: true, subtree: true });
+  }
+  try {
+    const Original = window.Notification;
+    if (Original && !Original.__museWrapped) {
+      const Wrapped = function (title, options) {
+        signal('notification');
+        return new Original(title, options);
+      };
+      Wrapped.permission = Original.permission;
+      if (Original.requestPermission) {
+        Wrapped.requestPermission = Original.requestPermission.bind(Original);
+      }
+      Wrapped.__museWrapped = true;
+      window.Notification = Wrapped;
+    }
+  } catch (error) { /* notifications are only one of three signals */ }
+  state.baseline = textLen();
+  state.prevLen = state.baseline;
+  window.__museReplyWatch = {
+    rearm: (settleMs) => {
+      state.armedAt = Date.now();
+      state.settleMs = typeof settleMs === 'number' ? settleMs : 4000;
+      state.baseline = textLen();
+      state.prevLen = state.baseline;
+      state.title = document.title;
+    },
+    debug: () => ({
+      signals: state.signals, baseline: state.baseline,
+      armedAt: state.armedAt, settleMs: state.settleMs,
+    }),
+  };
+  return 'installed';
+})()`;
+
+function installReplyWatcher(webContents) {
+  if (!webContents || webContents.isDestroyed()) return Promise.resolve(null);
+  if (!isMuseUrl(webContents.getURL())) return Promise.resolve(null);
+  return webContents.executeJavaScript(REPLY_WATCHER_SOURCE, true).catch(() => null);
+}
+
+function windowNeedsAttention() {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  return !mainWindow.isVisible() || mainWindow.isMinimized() || !mainWindow.isFocused();
+}
+
+// Pure gate, unit-checked in smoke: flash only when the user is not
+// looking at the window.
+function shouldFlashForReply({ visible, minimized, focused }) {
+  return !visible || minimized || !focused;
+}
+
+function stopAttentionAlert() {
+  if (mainWindow && !mainWindow.isDestroyed() && taskbarFlashing) {
+    mainWindow.flashFrame(false);
+  }
+  taskbarFlashing = false;
+  if (trayBlinkTimer) {
+    clearInterval(trayBlinkTimer);
+    trayBlinkTimer = null;
+    if (tray && !tray.isDestroyed()) {
+      tray.setImage(trayIconImage());
+      tray.setToolTip(app.getName());
+    }
+  }
+}
+
+function startAttentionAlert(accountId) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  // Orange taskbar flashing. On Windows flashFrame(true) keeps flashing
+  // until the window is focused; the focus handler also stops it.
+  mainWindow.flashFrame(true);
+  taskbarFlashing = true;
+  if (!mainWindow.isVisible()) {
+    // Hidden to the tray there is no taskbar button to flash, so blink
+    // the tray icon and post a system notification as well. Clicking
+    // either restores the window.
+    if (tray && !tray.isDestroyed() && !trayBlinkTimer) {
+      let bright = false;
+      tray.setToolTip(`${app.getName()} — 有新回复`);
+      trayBlinkTimer = setInterval(() => {
+        if (!tray || tray.isDestroyed()) return;
+        bright = !bright;
+        tray.setImage(bright ? trayIconImage() : trayBlankImage());
+      }, 600);
+      trayBlinkTimer.unref?.();
+    }
+    const now = Date.now();
+    if (Notification.isSupported() && now - lastReplyNotificationAt > 30000) {
+      lastReplyNotificationAt = now;
+      const account = accounts.find((item) => item.id === accountId);
+      try {
+        const notification = new Notification({
+          title: app.getName(),
+          body: account ? `“${account.name}”有新回复` : '有新回复',
+          icon: themeIconPath(),
+        });
+        notification.on('click', () => restoreMainWindow());
+        notification.show();
+      } catch { /* tray blink + flash still apply */ }
+    }
+  }
+  return true;
+}
+
+function handleReplySignal(accountId, source) {
+  replySignalCount += 1;
+  lastReplySignal = { accountId, source, at: Date.now() };
+  const view = accountViews.get(accountId);
+  // Page still loading (history rendering) is not a new reply. A page
+  // Notification is exempt: the page only sends one for a real event.
+  if (source !== 'notification' && view && !view.webContents.isDestroyed()
+    && view.webContents.isLoading()) {
+    return false;
+  }
+  if (!windowNeedsAttention()) return false;
+  return startAttentionAlert(accountId);
+}
+
+// ---- Tray and close-to-background ----------------------------------------
+function trayIconImage() {
+  const icon = nativeImage.createFromPath(themeIconPath());
+  return icon.isEmpty() ? icon : icon.resize({ width: 32, height: 32 });
+}
+
+function trayBlankImage() {
+  return nativeImage.createEmpty().resize({ width: 32, height: 32 });
+}
+
+function restoreMainWindow() {
+  stopAttentionAlert();
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  showMainWindow();
+  mainWindow.focus();
+}
+
+function quitApp() {
+  if (smokeSuppressQuit) {
+    smokeWouldQuit = true;
+    return false;
+  }
+  isQuitting = true;
+  stopAttentionAlert();
+  app.quit();
+  return true;
+}
+
+// After the rename, shortcuts created under the old name would point at
+// the old executable name and linger next to the new ones. Remove them.
+function legacyShortcutPaths() {
+  return [
+    path.join(app.getPath('desktop'), `${LEGACY_APP_NAME}.lnk`),
+    path.join(
+      app.getPath('appData'),
+      'Microsoft', 'Windows', 'Start Menu', 'Programs',
+      `${LEGACY_APP_NAME}.lnk`,
+    ),
+  ];
+}
+
+function cleanupLegacyShortcuts() {
+  if (process.platform !== 'win32' || !app.isPackaged) return 0;
+  let removed = 0;
+  for (const shortcut of legacyShortcutPaths()) {
+    try {
+      if (fs.existsSync(shortcut)) {
+        fs.unlinkSync(shortcut);
+        removed += 1;
+      }
+    } catch { /* a locked shortcut is cosmetic; never block startup */ }
+  }
+  return removed;
+}
+
+function createTray() {
+  if (tray && !tray.isDestroyed()) return tray;
+  try {
+    tray = new Tray(trayIconImage());
+  } catch (error) {
+    tray = null;
+    trayError = String(error?.message || error);
+    return null;
+  }
+  tray.setToolTip(app.getName());
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: '显示窗口', click: () => restoreMainWindow() },
+    { type: 'separator' },
+    { label: '退出', click: () => quitApp() },
+  ]));
+  tray.on('click', () => restoreMainWindow());
+  tray.on('double-click', () => restoreMainWindow());
+  return tray;
+}
+
+function hideToBackground() {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  mainWindow.hide();
+  return true;
+}
+
+// What a close (X button) should do. Pure, unit-checked in smoke.
+function closeActionFor(settings, quitting) {
+  if (quitting) return 'quit';
+  if (!settings.closeChoiceMade) return 'prompt';
+  return settings.closeToBackground !== false ? 'hide' : 'quit';
+}
+
+// Record the first-close answer (also used directly by smoke, since the
+// dialog itself needs a human click).
+function applyCloseChoice(keepInBackground) {
+  desktopSettings.closeToBackground = Boolean(keepInBackground);
+  desktopSettings.closeChoiceMade = true;
+  saveDesktopSettings();
+  sendState();
+  return desktopSettings.closeToBackground;
+}
+
+async function handleCloseRequest(choiceOverride) {
+  const action = choiceOverride
+    ? (choiceOverride === 'quit' ? 'quit' : 'hide')
+    : closeActionFor(desktopSettings, isQuitting);
+  if (action === 'quit') return quitApp() ? 'quit' : 'would-quit';
+  if (action === 'hide') {
+    hideToBackground();
+    return 'hide';
+  }
+  // First close ever: ask once, remember the answer in settings, and
+  // never ask again. Esc counts as "keep in background", the safe side.
+  if (closePromptOpen) return 'prompt-open';
+  closePromptOpen = true;
+  try {
+    const result = await dialog.showMessageBox(mainWindow, {
+      type: 'question',
+      title: app.getName(),
+      message: '关闭窗口后，是否保留在后台？',
+      detail: '保留在后台：软件留在系统托盘里，账号保持在线，桌面控制继续运行，'
+        + '点托盘图标恢复窗口。直接退出：软件完全关闭。'
+        + '之后可以在左侧“桌面”面板里改这个设置。',
+      buttons: ['保留在后台', '直接退出'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    applyCloseChoice(result.response !== 1);
+    if (desktopSettings.closeToBackground) {
+      hideToBackground();
+      if (tray && !tray.isDestroyed() && typeof tray.displayBalloon === 'function') {
+        try {
+          tray.displayBalloon({
+            title: app.getName(),
+            content: '已保留在后台。点托盘图标恢复窗口，右键托盘可以退出。',
+            icon: trayIconImage(),
+          });
+        } catch { /* balloon is a hint, not a requirement */ }
+      }
+      return 'hide';
+    }
+    return quitApp() ? 'quit' : 'would-quit';
+  } finally {
+    closePromptOpen = false;
+  }
+}
+
+function setCloseToBackground(value) {
+  desktopSettings.closeToBackground = Boolean(value);
+  // Choosing in settings counts as the choice; no first-close prompt.
+  desktopSettings.closeChoiceMade = true;
+  saveDesktopSettings();
+  sendState();
+  return desktopSettings.closeToBackground;
+}
+
 function createAccountView(account) {
   configureSession(account.id);
   const view = new WebContentsView({ webPreferences: secureWebPreferences(account.id) });
@@ -759,6 +1169,21 @@ function createAccountView(account) {
   view.webContents.on('did-finish-load', scheduleAvatar);
   view.webContents.on('did-navigate-in-page', scheduleAvatar);
   view.webContents.on('did-navigate', scheduleAvatar);
+  // New-reply watcher: install on every document, re-arm (fresh baseline
+  // + settle period) after load and in-page navigation so rendering an
+  // opened conversation's history never counts as a new reply.
+  view.webContents.on('dom-ready', () => installReplyWatcher(view.webContents));
+  view.webContents.on('did-finish-load', () => installReplyWatcher(view.webContents));
+  view.webContents.on('did-navigate-in-page', () => installReplyWatcher(view.webContents));
+  view.webContents.on('console-message', (event) => {
+    const text = String(event?.message || '');
+    if (!text.startsWith(REPLY_SIGNAL_PREFIX)) return;
+    let source = 'dom';
+    try {
+      source = JSON.parse(text.slice(REPLY_SIGNAL_PREFIX.length)).source || source;
+    } catch { /* keep default */ }
+    handleReplySignal(account.id, source);
+  });
   view.webContents.on('focus', scheduleAvatar);
   for (const eventName of ['did-finish-load', 'did-navigate', 'did-navigate-in-page']) {
     view.webContents.on(eventName, () => {
@@ -1193,6 +1618,8 @@ function loadDesktopSettings() {
       allowControl: Boolean(parsed.allowControl),
       confirmEachAction: Boolean(parsed.confirmEachAction),
       showUserAvatar: parsed.showUserAvatar !== false,
+      closeToBackground: parsed.closeToBackground !== false,
+      closeChoiceMade: Boolean(parsed.closeChoiceMade),
       lastTheme: ['dark', 'light'].includes(parsed.lastTheme) ? parsed.lastTheme : null,
       lastThemeSource: ['dark', 'light', 'system'].includes(parsed.lastThemeSource)
         ? parsed.lastThemeSource : null,
@@ -1200,6 +1627,7 @@ function loadDesktopSettings() {
   } catch {
     desktopSettings = {
       allowControl: false, confirmEachAction: false, showUserAvatar: true,
+      closeToBackground: true, closeChoiceMade: false,
       lastTheme: null, lastThemeSource: null,
     };
   }
@@ -1480,6 +1908,10 @@ function registerIpc() {
     assertShellSender(event);
     return setShowUserAvatar(Boolean(value));
   });
+  ipcMain.handle('desktop:set-close-to-background', (event, value) => {
+    assertShellSender(event);
+    return setCloseToBackground(Boolean(value));
+  });
   ipcMain.handle('desktop:emergency-stop', async (event) => {
     assertShellSender(event);
     return emergencyStopDesktop();
@@ -1593,7 +2025,18 @@ function createWindow() {
 
   for (const account of accounts) createAccountView(account);
   layout();
-  mainWindow.on('focus', () => scheduleAvatarCapture(activeAccountId, 300));
+  mainWindow.on('focus', () => {
+    stopAttentionAlert();
+    scheduleAvatarCapture(activeAccountId, 300);
+  });
+  // X button: keep running in the tray by default (first time asks and
+  // remembers). A real quit (tray menu / app.quit) sets isQuitting in
+  // before-quit first, so this never blocks quitting.
+  mainWindow.on('close', (event) => {
+    if (isQuitting) return;
+    event.preventDefault();
+    handleCloseRequest().catch(() => {});
+  });
   mainWindow.on('resize', layout);
   mainWindow.on('maximize', layout);
   mainWindow.on('unmaximize', layout);
@@ -1602,8 +2045,10 @@ function createWindow() {
   // Do not rely only on ready-to-show, or the app can stay hidden forever.
   setTimeout(showMainWindow, 1000);
   mainWindow.on('closed', () => {
+    stopAttentionAlert();
     mainWindow = null;
     shellView = null;
+    mainWindowShown = false;
     accountViews.clear();
   });
 }
@@ -1623,6 +2068,8 @@ app.whenReady().then(() => {
   registerIpc();
   nativeTheme.on('updated', applyThemeIcon);
   createWindow();
+  createTray();
+  cleanupLegacyShortcuts();
   startDesktopService();
   emergencyShortcutRegistered = globalShortcut.register(EMERGENCY_SHORTCUT, () => {
     emergencyStopDesktop().catch(() => {});
@@ -1656,16 +2103,23 @@ app.whenReady().then(() => {
 });
 
 app.on('second-instance', () => {
-  if (mainWindow) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    showMainWindow();
-    mainWindow.focus();
-  }
+  // Relaunching the app while it sits in the tray brings the window back.
+  restoreMainWindow();
 });
 
-app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', () => {
+  // Hidden-to-tray keeps the window alive, so this only fires on a real
+  // close. If the tray exists and we are not quitting, stay in background.
+  if (!isQuitting && tray && !tray.isDestroyed()
+    && desktopSettings.closeToBackground !== false) return;
+  app.quit();
+});
 
 app.on('before-quit', () => {
+  isQuitting = true;
+  stopAttentionAlert();
+  if (tray && !tray.isDestroyed()) tray.destroy();
+  tray = null;
   globalShortcut.unregisterAll();
   serviceClient?.shutdown().catch(() => {});
 });
@@ -2108,7 +2562,7 @@ async function runSmokeTest() {
 
       await setAllowControl(true);
       const focused = await callTool('focus_window', {
-        title_contains: 'Muse 多账号桌面版',
+        title_contains: 'Muse Multi',
       });
       const waited = focused && !focused.isError
         ? null
@@ -2144,6 +2598,158 @@ async function runSmokeTest() {
     && emergencyShortcutRegistered === globalShortcut.isRegistered(EMERGENCY_SHORTCUT)
     && !globalShortcut.isRegistered('Control+Alt+Shift+F12'),
   );
+
+  // Tray / close-to-background / taskbar-flash smoke. The first-close
+  // dialog itself needs a human, so smoke drives the same choice-recording
+  // and close-handling functions the dialog uses, and suppresses the real
+  // quit on the exit path. Original settings are restored afterwards.
+  let trayOk = false;
+  let closeLogicOk = false;
+  let closeSettingsOk = false;
+  let closeToBackgroundOk = false;
+  let closeQuitPathOk = false;
+  let flashGateOk = false;
+  let flashTriggerOk = false;
+  let flashStopOk = false;
+  let replyWatcherOk = false;
+  let backgroundServiceOk = false;
+  let userDataPreservedOk = false;
+  const originalCloseSettings = {
+    closeToBackground: desktopSettings.closeToBackground,
+    closeChoiceMade: desktopSettings.closeChoiceMade,
+  };
+  try {
+    trayOk = Boolean(tray && !tray.isDestroyed());
+    closeLogicOk = Boolean(
+      closeActionFor({ closeChoiceMade: false, closeToBackground: true }, false) === 'prompt'
+      && closeActionFor({ closeChoiceMade: true, closeToBackground: true }, false) === 'hide'
+      && closeActionFor({ closeChoiceMade: true, closeToBackground: false }, false) === 'quit'
+      && closeActionFor({ closeChoiceMade: false, closeToBackground: true }, true) === 'quit',
+    );
+    flashGateOk = Boolean(
+      !shouldFlashForReply({ visible: true, minimized: false, focused: true })
+      && shouldFlashForReply({ visible: true, minimized: false, focused: false })
+      && shouldFlashForReply({ visible: true, minimized: true, focused: false })
+      && shouldFlashForReply({ visible: false, minimized: false, focused: false }),
+    );
+    // Upgrade must not lose accounts/logins: when the legacy userData
+    // directory exists it stays in use; a fresh install uses the new name.
+    const fakeAppData = path.join(smokeDir, 'fake-appdata');
+    userDataPreservedOk = Boolean(
+      resolveLegacyUserDataPath(fakeAppData, () => true)
+        === path.join(fakeAppData, LEGACY_APP_NAME)
+      && resolveLegacyUserDataPath(fakeAppData, () => false) === null
+      && accountsPath().startsWith(app.getPath('userData')),
+    );
+
+    // Settings switch in the panel drives the same setting.
+    desktopSettings.closeToBackground = true;
+    desktopSettings.closeChoiceMade = false;
+    saveDesktopSettings();
+    sendState();
+    await delay(350);
+    const switchState = await shellView.webContents.executeJavaScript(`(async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const toggle = document.querySelector('#close-to-background');
+      if (!toggle) return null;
+      const initiallyChecked = toggle.checked;
+      toggle.click();
+      await wait(500);
+      const offChecked = toggle.checked;
+      toggle.click();
+      await wait(500);
+      return { initiallyChecked, offChecked, onChecked: toggle.checked };
+    })()`, true).catch(() => null);
+    closeSettingsOk = Boolean(
+      switchState?.initiallyChecked
+      && switchState?.offChecked === false
+      && switchState?.onChecked
+      && desktopSettings.closeToBackground === true
+      && desktopSettings.closeChoiceMade === true,
+    );
+
+    // First-close answer "keep in background": choice persists to disk,
+    // window hides, desktop-control service keeps answering, a reply
+    // while hidden starts the alert, restoring stops it.
+    desktopSettings.closeChoiceMade = false;
+    desktopSettings.closeToBackground = true;
+    saveDesktopSettings();
+    applyCloseChoice(true);
+    const persisted = JSON.parse(fs.readFileSync(desktopSettingsPath(), 'utf8'));
+    const closeResult = await handleCloseRequest();
+    await delay(350);
+    const hiddenOk = !mainWindow.isVisible();
+    closeToBackgroundOk = Boolean(
+      closeResult === 'hide' && hiddenOk
+      && persisted.closeToBackground === true
+      && persisted.closeChoiceMade === true,
+    );
+    const flashed = handleReplySignal(activeAccountId, 'notification');
+    await delay(250);
+    flashTriggerOk = Boolean(flashed && taskbarFlashing);
+    try {
+      const port = serviceClient?.status.port || 8765;
+      const health = await fetch(`http://127.0.0.1:${port}/health`)
+        .then((response) => response.json()).catch(() => null);
+      // The sidecar is Windows-only; off Windows there is no service to
+      // keep alive, and desktopHealthOk already gates Windows separately.
+      backgroundServiceOk = Boolean(
+        (health?.ok || (process.platform !== 'win32' && !desktopHealthOk))
+        && !mainWindow.isVisible(),
+      );
+    } catch {}
+    restoreMainWindow();
+    await delay(450);
+    flashStopOk = Boolean(
+      mainWindow.isVisible() && !taskbarFlashing && !trayBlinkTimer,
+    );
+    if (mainWindow.isFocused()) {
+      stopAttentionAlert();
+      handleReplySignal(activeAccountId, 'notification');
+      flashGateOk = flashGateOk && !taskbarFlashing;
+    }
+
+    // "Direct exit" choice reaches the quit path (suppressed in smoke).
+    smokeSuppressQuit = true;
+    smokeWouldQuit = false;
+    applyCloseChoice(false);
+    const quitResult = await handleCloseRequest();
+    closeQuitPathOk = Boolean(
+      quitResult === 'would-quit' && smokeWouldQuit && mainWindow.isVisible(),
+    );
+    smokeSuppressQuit = false;
+
+    // Reply watcher: DOM text growth in the account page must reach the
+    // main process as a signal.
+    if (accountView && !accountView.webContents.isDestroyed()) {
+      const signalsBefore = replySignalCount;
+      await accountView.webContents.executeJavaScript(REPLY_WATCHER_SOURCE, true)
+        .catch(() => null);
+      await accountView.webContents.executeJavaScript(`(() => {
+        window.__museReplyWatch?.rearm(0);
+        const div = document.createElement('div');
+        div.textContent = 'smoke reply '.repeat(40);
+        (document.querySelector('main') || document.body).appendChild(div);
+        return true;
+      })()`, true).catch(() => null);
+      for (let attempt = 0; attempt < 12 && replySignalCount <= signalsBefore; attempt += 1) {
+        await delay(300);
+      }
+      replyWatcherOk = replySignalCount > signalsBefore;
+    }
+  } catch {}
+  try {
+    smokeSuppressQuit = false;
+    desktopSettings.closeToBackground = originalCloseSettings.closeToBackground;
+    desktopSettings.closeChoiceMade = originalCloseSettings.closeChoiceMade;
+    saveDesktopSettings();
+    sendState();
+    stopAttentionAlert();
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+      restoreMainWindow();
+      await delay(350);
+    }
+  } catch {}
 
   try {
     const shellImage = await shellView.webContents.capturePage();
@@ -2215,11 +2821,11 @@ async function runSmokeTest() {
   } catch {}
 
   const exeDir = path.dirname(process.execPath);
-  const tileManifestPath = path.join(exeDir, 'MuseMultiAccountDesktop.VisualElementsManifest.xml');
+  const tileManifestPath = path.join(exeDir, 'MuseMulti.VisualElementsManifest.xml');
   const tileManifestOk = !app.isPackaged || (
     fs.existsSync(tileManifestPath)
-    && fs.existsSync(path.join(exeDir, 'Assets', 'MuseMultiAccountDesktop-150.png'))
-    && fs.existsSync(path.join(exeDir, 'Assets', 'MuseMultiAccountDesktop-70.png'))
+    && fs.existsSync(path.join(exeDir, 'Assets', 'MuseMulti-150.png'))
+    && fs.existsSync(path.join(exeDir, 'Assets', 'MuseMulti-70.png'))
     && fs.readFileSync(tileManifestPath, 'utf8').includes('BackgroundColor="transparent"')
   );
 
@@ -2261,6 +2867,10 @@ async function runSmokeTest() {
       && desktopHealthOk && desktopToolsOk && desktopListWindowsOk
       && desktopCaptureOk && desktopControlGateOk && desktopControlOk
       && desktopEmergencyOk && desktopServiceRunning
+      && (process.platform !== 'win32' || trayOk)
+      && closeLogicOk && closeSettingsOk && closeToBackgroundOk
+      && closeQuitPathOk && flashGateOk && flashTriggerOk && flashStopOk
+      && replyWatcherOk && backgroundServiceOk && userDataPreservedOk
     ),
     visible: Boolean(mainWindow?.isVisible()),
     darkMode: nativeTheme.shouldUseDarkColors,
@@ -2310,6 +2920,21 @@ async function runSmokeTest() {
     desktopControlOk,
     desktopEmergencyOk,
     desktopServiceRunning,
+    trayOk,
+    trayError,
+    closeLogicOk,
+    closeSettingsOk,
+    closeToBackgroundOk,
+    closeQuitPathOk,
+    flashGateOk,
+    flashTriggerOk,
+    flashStopOk,
+    replyWatcherOk,
+    backgroundServiceOk,
+    userDataPreservedOk,
+    userDataPath: app.getPath('userData'),
+    userDataPinnedToLegacy,
+    appName: app.getName(),
     title: mainWindow?.getTitle() || null,
     bounds: mainWindow?.getBounds() || null,
     shellUrl: shellView?.webContents.getURL() || null,

@@ -36,7 +36,7 @@ class ServiceClient extends EventEmitter {
         command: path.join(
           process.resourcesPath,
           'backend',
-          'MuseMultiAccountDesktopService.exe',
+          'MuseMultiService.exe',
         ),
         args: [],
         cwd: process.resourcesPath,
